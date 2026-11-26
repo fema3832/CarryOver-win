@@ -1,0 +1,584 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use chrono::NaiveDate;
+use roxmltree::Document;
+use serde::Deserialize;
+
+use crate::util::{self, LogFile};
+
+const WORK: &str = r"C:\ProgramData\CleanDrivers";
+const NVIDIA_KEEP: &[&str] = &["Display.Driver", "NVI2", "HDAudio", "Display.Optimus"];
+
+pub fn install(log: &mut LogFile) -> Result<()> {
+    let work = PathBuf::from(WORK);
+    fs::create_dir_all(&work)?;
+    wait_for_network(log);
+    block_windows_update_drivers(log)?;
+    install_nvidia(log, &work)?;
+    install_lenovo(log, &work)?;
+    install_sdio(log, &work)?;
+    Ok(())
+}
+
+fn wait_for_network(log: &mut LogFile) {
+    for attempt in 1..=12 {
+        if std::net::TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([1, 1, 1, 1], 443)),
+            std::time::Duration::from_secs(5),
+        )
+        .is_ok()
+        {
+            log.line("Network is up.");
+            return;
+        }
+        log.line(&format!("Waiting for network ({attempt}/12)"));
+    }
+    log.line("Network still down. Driver downloads may fail.");
+}
+
+fn block_windows_update_drivers(log: &mut LogFile) -> Result<()> {
+    let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+    let (key, _) = hklm.create_subkey(r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate")?;
+    key.set_value("ExcludeWUDriversInQualityUpdate", &1u32)?;
+    log.line("Windows Update will not install drivers.");
+    Ok(())
+}
+
+fn install_nvidia(log: &mut LogFile, work: &Path) -> Result<()> {
+    let Some(name) = nvidia_gpu_name()? else {
+        log.line("No NVIDIA GPU, skipped.");
+        return Ok(());
+    };
+    log.line(&format!("NVIDIA GPU: {name}"));
+    let (psid, pfid) = match lookup_gpu(&name)? {
+        Some(ids) => ids,
+        None => {
+            log.line(&format!("NVIDIA list has no entry for {name}."));
+            return Ok(());
+        }
+    };
+    let build = windows_build().unwrap_or(22000);
+    let os_id = nvidia_os_id(build);
+    let url = format!(
+        "https://gfwsl.geforce.com/services_toolkit/services/com/nvidia/services/AjaxDriverService.php?func=DriverManualLookup&psid={psid}&pfid={pfid}&osID={os_id}&languageCode=1033&beta=0&isWHQL=1&dltype=-1&dch=1&upCRD=0&qnf=0&sort1=0&numberOfResults=1"
+    );
+    let body = http_text(&url)?;
+    let info: NvResponse = serde_json::from_str(&body).context("parse NVIDIA driver lookup")?;
+    let Some(download) = info
+        .ids
+        .first()
+        .and_then(|item| item.download_info.as_ref())
+    else {
+        anyhow::bail!("NVIDIA lookup returned no driver");
+    };
+    let Some(download_url) = download.download_url.as_deref() else {
+        anyhow::bail!("NVIDIA lookup returned no download url");
+    };
+    log.line(&format!(
+        "Newest NVIDIA driver: {}",
+        download.version.as_deref().unwrap_or("unknown")
+    ));
+    let package = work.join("nvidia.exe");
+    util::download(download_url, &package)?;
+    let seven = ensure_7zr(work)?;
+    let extracted = work.join("nv_clean");
+    let _ = fs::remove_dir_all(&extracted);
+    let captured = util::run(
+        &seven.to_string_lossy(),
+        &[
+            "x",
+            &package.to_string_lossy(),
+            &format!("-o{}", extracted.display()),
+            "-y",
+        ],
+    )?;
+    if captured.code != 0 {
+        anyhow::bail!("7zr extract failed: {}", captured.stderr.trim());
+    }
+    strip_nvidia_tree(&extracted)?;
+    let setup = extracted.join("setup.exe");
+    let captured = util::run(
+        &setup.to_string_lossy(),
+        &["-s", "-noreboot", "-noeula", "-nofinish", "-clean"],
+    )?;
+    log.line(&format!("NVIDIA setup exit {}", captured.code));
+    disable_nvidia_telemetry(log);
+    let _ = fs::remove_dir_all(&extracted);
+    let _ = fs::remove_file(&package);
+    log.line("NVIDIA clean driver installed.");
+    Ok(())
+}
+
+fn disable_nvidia_telemetry(log: &mut LogFile) {
+    let _ = util::run("sc", &["stop", "NvTelemetryContainer"]);
+    let _ = util::run(
+        "sc",
+        &["config", "NvTelemetryContainer", "start=", "disabled"],
+    );
+    let script = r#"Get-ScheduledTask -TaskName 'NvTm*','NvDriverUpdateCheck*','NvProfileUpdater*' -ErrorAction SilentlyContinue | Disable-ScheduledTask | Out-Null"#;
+    if let Err(error) = util::run_ps(script) {
+        log.line(&format!("NVIDIA task disable failed: {error:#}"));
+    }
+}
+
+fn install_lenovo(log: &mut LogFile, work: &Path) -> Result<()> {
+    let Some((manufacturer, model)) = computer()? else {
+        log.line("Could not read the computer model.");
+        return Ok(());
+    };
+    if !manufacturer.to_ascii_lowercase().contains("lenovo") {
+        log.line("Not a Lenovo. Skipping the SCCM pack.");
+        return Ok(());
+    }
+    let Some(machine) = machine_type(&model) else {
+        log.line(&format!("Lenovo model '{model}' has no 4-character type."));
+        return Ok(());
+    };
+    log.line(&format!("Lenovo machine type {machine}"));
+    let catalog = http_text("https://download.lenovo.com/cdrt/td/catalogv2.xml")?;
+    let Some(url) = newest_sccm_url(&catalog, &machine) else {
+        log.line("No Windows 11 SCCM pack for this Lenovo. Snappy Driver Installer still runs.");
+        return Ok(());
+    };
+    log.line(&format!("Lenovo pack: {url}"));
+    let exe = work.join("lenovo_pack.exe");
+    util::download(&url, &exe)?;
+    let dir = work.join("Lenovo");
+    fs::create_dir_all(&dir)?;
+    let args = format!(r#"/VERYSILENT /DIR="{}" /EXTRACT=YES"#, dir.display());
+    let captured = util::run(&exe.to_string_lossy(), &[&args])?;
+    if captured.code != 0 {
+        log.line(&format!(
+            "Lenovo extract exit {}. Trying to install any INFs anyway.",
+            captured.code
+        ));
+    }
+    let captured = util::run(
+        "pnputil",
+        &[
+            "/add-driver",
+            &format!(r"{}\*.inf", dir.display()),
+            "/subdirs",
+            "/install",
+        ],
+    )?;
+    log.line(&captured.stdout);
+    if captured.code != 0 {
+        log.line(&format!("pnputil exit {}", captured.code));
+    } else {
+        log.line("Lenovo drivers installed.");
+    }
+    Ok(())
+}
+
+fn install_sdio(log: &mut LogFile, work: &Path) -> Result<()> {
+    let sdio_dir = work.join("SDIO");
+    fs::create_dir_all(&sdio_dir)?;
+    if find_sdio(&sdio_dir).is_none() {
+        download_sdio(log, &sdio_dir)?;
+    }
+    let Some(exe) = find_sdio(&sdio_dir) else {
+        anyhow::bail!("Snappy Driver Installer Origin executable was not found");
+    };
+    let script = sdio_dir.join("reinstall.txt");
+    fs::write(
+        &script,
+        "enableinstall on\nlogging on\ncheckupdates\ninit\nget indexes\nselect missing better\nget driverpacks updates\ninstall\nend\n",
+    )?;
+    log.line("Snappy Driver Installer Origin is installing missing and newer drivers.");
+    let captured = util::run(
+        &exe.to_string_lossy(),
+        &[&format!("-script:{}", script.display())],
+    )?;
+    log.line(&captured.stdout);
+    if !captured.stderr.trim().is_empty() {
+        log.line(&captured.stderr);
+    }
+    log.line(&format!("Snappy Driver Installer exit {}", captured.code));
+    Ok(())
+}
+
+fn download_sdio(log: &mut LogFile, dest: &Path) -> Result<()> {
+    let zip_path = dest.join("SDIO.zip");
+    let urls = [
+        "https://www.glenn.delahoy.com/downloads/sdio/SDIO_2.0.8.891.zip",
+        "https://www.glenn.delahoy.com/downloads/sdio/SDIO.zip",
+    ];
+    let mut downloaded = false;
+    for url in urls {
+        match util::download(url, &zip_path) {
+            Ok(()) => {
+                downloaded = true;
+                log.line(&format!("Downloaded SDIO from {url}"));
+                break;
+            }
+            Err(error) => log.line(&format!("SDIO download failed ({url}): {error:#}")),
+        }
+    }
+    if !downloaded {
+        log.line("Asking winget to download Snappy Driver Installer Origin.");
+        let captured = util::run(
+            "winget",
+            &[
+                "download",
+                "-e",
+                "--id",
+                "GlennDelahoy.SnappyDriverInstallerOrigin",
+                "--download-directory",
+                &dest.to_string_lossy(),
+                "--accept-package-agreements",
+                "--accept-source-agreements",
+                "--disable-interactivity",
+            ],
+        )?;
+        log.line(&captured.stdout);
+        if captured.code != 0 {
+            anyhow::bail!("could not download Snappy Driver Installer Origin");
+        }
+    }
+    if zip_path.is_file() {
+        unzip(&zip_path, dest)?;
+    }
+    for entry in walkdir::WalkDir::new(dest)
+        .max_depth(3)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        if entry
+            .path()
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+            && entry.path() != zip_path
+        {
+            let _ = unzip(entry.path(), dest);
+        }
+    }
+    Ok(())
+}
+
+fn unzip(zip_path: &Path, dest: &Path) -> Result<()> {
+    let file = fs::File::open(zip_path)?;
+    let mut archive = zip::ZipArchive::new(file).context("open SDIO zip")?;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let name = entry
+            .enclosed_name()
+            .unwrap_or_else(|| PathBuf::from(format!("file{index}")));
+        let target = dest.join(name);
+        if entry.is_dir() {
+            fs::create_dir_all(&target)?;
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut outfile = fs::File::create(&target)?;
+        std::io::copy(&mut entry, &mut outfile)?;
+    }
+    Ok(())
+}
+
+fn find_sdio(root: &Path) -> Option<PathBuf> {
+    walkdir::WalkDir::new(root)
+        .max_depth(4)
+        .into_iter()
+        .filter_map(Result::ok)
+        .map(|entry| entry.into_path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.to_ascii_lowercase().starts_with("sdio_x64"))
+        })
+}
+
+fn ensure_7zr(work: &Path) -> Result<PathBuf> {
+    let path = work.join("7zr.exe");
+    if !path.is_file() {
+        util::download("https://www.7-zip.org/a/7zr.exe", &path)?;
+    }
+    Ok(path)
+}
+
+fn nvidia_gpu_name() -> Result<Option<String>> {
+    let captured = util::run_ps(
+        r#"@(Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }) | ConvertTo-Json -Compress"#,
+    )?;
+    if captured.code != 0 {
+        anyhow::bail!("{}", captured.stderr.trim());
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(captured.stdout.trim()).unwrap_or(serde_json::Value::Null);
+    let names: Vec<String> = match value {
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect(),
+        serde_json::Value::String(text) => vec![text],
+        _ => Vec::new(),
+    };
+    Ok(names
+        .into_iter()
+        .find(|name| name.to_ascii_lowercase().contains("nvidia"))
+        .map(|name| {
+            name.replace("NVIDIA", "")
+                .replace("nvidia", "")
+                .trim()
+                .to_string()
+        }))
+}
+
+fn lookup_gpu(name: &str) -> Result<Option<(String, String)>> {
+    let series_xml = http_text(
+        "https://www.nvidia.com/Download/API/lookupValueSearch.aspx?TypeID=2&ParentID=1",
+    )?;
+    for (series_name, series_id) in lookup_pairs(&series_xml) {
+        let _ = series_name;
+        let products = http_text(&format!(
+            "https://www.nvidia.com/Download/API/lookupValueSearch.aspx?TypeID=3&ParentID={series_id}"
+        ))?;
+        for (product_name, product_id) in lookup_pairs(&products) {
+            if strip_nvidia(&product_name) == name {
+                return Ok(Some((series_id, product_id)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn strip_nvidia(name: &str) -> String {
+    name.replace("NVIDIA", "")
+        .replace("nvidia", "")
+        .trim()
+        .to_string()
+}
+
+fn computer() -> Result<Option<(String, String)>> {
+    let captured = util::run_ps(
+        r#"$cs = Get-CimInstance Win32_ComputerSystem; [pscustomobject]@{ Manufacturer = $cs.Manufacturer; Model = $cs.Model } | ConvertTo-Json -Compress"#,
+    )?;
+    if captured.code != 0 {
+        return Ok(None);
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(captured.stdout.trim()).unwrap_or(serde_json::Value::Null);
+    let manufacturer = value
+        .get("Manufacturer")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
+    let model = value
+        .get("Model")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
+    if manufacturer.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((manufacturer.to_string(), model.to_string())))
+}
+
+fn windows_build() -> Option<u32> {
+    let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+    let key = hklm
+        .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+        .ok()?;
+    let text: String = key.get_value("CurrentBuildNumber").ok()?;
+    text.parse().ok()
+}
+
+fn http_text(url: &str) -> Result<String> {
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("reinstall-helper")
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .context("http client")?;
+    let response = client
+        .get(url)
+        .send()
+        .with_context(|| format!("GET {url}"))?;
+    if !response.status().is_success() {
+        anyhow::bail!("GET {url} returned {}", response.status());
+    }
+    Ok(response.text()?.trim_start_matches('\u{feff}').to_string())
+}
+
+fn strip_nvidia_tree(root: &Path) -> Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !nvidia_dir_kept(&name) {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    let cfg = root.join("setup.cfg");
+    if cfg.is_file() {
+        let text = fs::read_to_string(&cfg)?;
+        let filtered: Vec<&str> = text
+            .lines()
+            .filter(|line| {
+                !line.contains("EulaHtmlFile")
+                    && !line.contains("FunctionalConsentFile")
+                    && !line.contains("PrivacyPolicyFile")
+            })
+            .collect();
+        fs::write(&cfg, filtered.join("\r\n"))?;
+    }
+    Ok(())
+}
+
+pub fn nvidia_dir_kept(name: &str) -> bool {
+    NVIDIA_KEEP.contains(&name)
+}
+
+pub fn nvidia_os_id(build: u32) -> &'static str {
+    if build >= 22000 {
+        "135"
+    } else {
+        "57"
+    }
+}
+
+pub fn machine_type(model: &str) -> Option<String> {
+    let trimmed = model.trim();
+    let kind: String = trimmed.chars().take(4).collect();
+    (kind.chars().count() == 4).then_some(kind)
+}
+
+pub fn newest_sccm_url(xml: &str, machine: &str) -> Option<String> {
+    let doc = Document::parse(xml.trim_start_matches('\u{feff}')).ok()?;
+    let mut best: Option<(NaiveDate, String)> = None;
+    for model in doc
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "Model")
+    {
+        let matches = model.descendants().any(|node| {
+            node.is_element()
+                && node.tag_name().name() == "Type"
+                && node.text().is_some_and(|text| text.trim() == machine)
+        });
+        if !matches {
+            continue;
+        }
+        for pack in model
+            .children()
+            .filter(|node| node.is_element() && node.tag_name().name() == "SCCM")
+        {
+            let os = pack.attribute("os").unwrap_or("");
+            if !os.contains("11") {
+                continue;
+            }
+            let url = pack.text().unwrap_or("").trim().to_string();
+            if url.is_empty() {
+                continue;
+            }
+            let date = pack.attribute("date").and_then(parse_pack_date);
+            let replace = match &best {
+                None => true,
+                Some((current, _)) => date.unwrap_or(NaiveDate::MIN) >= *current,
+            };
+            if replace {
+                best = Some((date.unwrap_or(NaiveDate::MIN), url));
+            }
+        }
+    }
+    best.map(|(_, url)| url)
+}
+
+fn parse_pack_date(text: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(text, "%Y-%m-%d")
+        .or_else(|_| NaiveDate::parse_from_str(text, "%Y/%m/%d"))
+        .or_else(|_| NaiveDate::parse_from_str(text, "%m/%d/%Y"))
+        .ok()
+}
+
+fn lookup_pairs(xml: &str) -> Vec<(String, String)> {
+    let Ok(doc) = Document::parse(xml.trim_start_matches('\u{feff}')) else {
+        return Vec::new();
+    };
+    let mut pairs = Vec::new();
+    for node in doc
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "LookupValue")
+    {
+        let mut name = None;
+        let mut value = None;
+        for child in node.children().filter(|child| child.is_element()) {
+            match child.tag_name().name() {
+                "Name" => name = child.text().map(str::to_string),
+                "Value" => value = child.text().map(str::to_string),
+                _ => {}
+            }
+        }
+        if let (Some(name), Some(value)) = (name, value) {
+            pairs.push((name, value));
+        }
+    }
+    pairs
+}
+
+#[derive(Debug, Deserialize)]
+struct NvResponse {
+    #[serde(rename = "IDS", default)]
+    ids: Vec<NvItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct NvItem {
+    #[serde(rename = "downloadInfo")]
+    download_info: Option<NvDownload>,
+}
+
+#[derive(Debug, Deserialize)]
+struct NvDownload {
+    #[serde(rename = "Version")]
+    version: Option<String>,
+    #[serde(rename = "DownloadURL")]
+    download_url: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_11_uses_nvidia_os_135() {
+        assert_eq!(nvidia_os_id(22631), "135");
+        assert_eq!(nvidia_os_id(19045), "57");
+    }
+
+    #[test]
+    fn keeps_only_the_stripped_nvidia_folders() {
+        assert!(nvidia_dir_kept("Display.Driver"));
+        assert!(!nvidia_dir_kept("PhysX"));
+        assert!(!nvidia_dir_kept("GFExperience"));
+    }
+
+    #[test]
+    fn picks_the_newest_windows_11_pack() {
+        let xml = r#"<ModelList>
+          <Model>
+            <Types><Type>82JW</Type></Types>
+            <SCCM os="10" date="2024-01-01">https://example/old.exe</SCCM>
+            <SCCM os="11" date="2024-02-01">https://example/a.exe</SCCM>
+            <SCCM os="11" date="2025-06-01">https://example/new.exe</SCCM>
+          </Model>
+        </ModelList>"#;
+        assert_eq!(
+            newest_sccm_url(xml, "82JW").as_deref(),
+            Some("https://example/new.exe")
+        );
+        assert_eq!(newest_sccm_url(xml, "ZZZZ"), None);
+    }
+
+    #[test]
+    fn machine_type_is_the_first_four_characters() {
+        assert_eq!(machine_type("82JW00AB").as_deref(), Some("82JW"));
+        assert_eq!(machine_type("abc"), None);
+    }
+}

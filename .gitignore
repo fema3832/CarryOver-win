@@ -1,0 +1,5 @@
+/target
+/snapshot
+*.log
+*.restore.log
+/Windows reinstall kit/
