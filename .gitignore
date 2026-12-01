@@ -2,4 +2,6 @@
 /snapshot
 *.log
 *.restore.log
+*.zip
 /Windows reinstall kit/
+/privacy.sexy scripts/

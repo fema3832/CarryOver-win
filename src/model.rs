@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 
 pub const MANIFEST_VERSION: u32 = 1;
 
+/// Folders above this size are left unchecked on scan so saving them is a deliberate choice.
+pub const APP_SAVE_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppSource {
@@ -32,6 +35,48 @@ pub struct AppEntry {
     pub version: Option<String>,
     pub checked: bool,
     pub note: Option<String>,
+    /// Uninstall `DisplayIcon`. Used by the window only.
+    #[serde(skip)]
+    pub icon: Option<String>,
+    /// Exe install that belongs to a game store. Used by the window only.
+    #[serde(skip)]
+    pub game: bool,
+    /// Install folder and exe path for apps that have no package manager entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_files: Option<AppFiles>,
+    /// Size of the saved payload. Used by the window only.
+    #[serde(skip)]
+    pub payload_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AppFiles {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<SavedApp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SavedKind {
+    Folder,
+    File,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedApp {
+    pub rel_in_snapshot: String,
+    pub kind: SavedKind,
+    pub restore_to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer: Option<String>,
+    #[serde(default)]
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,8 +93,13 @@ pub struct SavedPath {
     pub label: String,
     pub anchor: Anchor,
     pub relative: String,
+    /// Only set when `anchor` is `absolute`. User folders are stored as `anchor` plus `relative`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub absolute: String,
     pub rel_in_snapshot: String,
+    /// `None` on older snapshots: personal folders stay off, everything else is included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<bool>,
 }
 
 impl SavedPath {
@@ -67,6 +117,18 @@ impl SavedPath {
         }
         PathBuf::from(&self.absolute)
     }
+
+    pub fn include_on_restore(&self) -> bool {
+        self.restore
+            .unwrap_or_else(|| !personal_folder(&self.label))
+    }
+}
+
+pub fn personal_folder(label: &str) -> bool {
+    matches!(
+        label,
+        "Desktop" | "Documents" | "Downloads" | "Pictures" | "Music" | "Videos"
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +149,72 @@ pub struct ExtensionSet {
     pub specs: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrivacyFlavor {
+    #[default]
+    None,
+    Standard,
+    Strict,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriverMode {
+    #[default]
+    Online,
+    Offline,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DebloatChoice {
+    #[default]
+    None,
+    Curated,
+    Win11Debloat,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct SystemChoice {
+    #[serde(default)]
+    pub startup: bool,
+    #[serde(default)]
+    pub scheduled_tasks: bool,
+    #[serde(default)]
+    pub taskbar: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StartupEntry {
+    pub hive: String,
+    pub key: String,
+    pub name: String,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskEntry {
+    pub name: String,
+    pub path: String,
+    pub file: String,
+    #[serde(default)]
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct TweakSelection {
+    #[serde(default)]
+    pub ai: bool,
+    #[serde(default)]
+    pub privacy: bool,
+    #[serde(default)]
+    pub system: bool,
+    #[serde(default)]
+    pub onedrive: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
     pub version: u32,
@@ -97,6 +225,26 @@ pub struct Manifest {
     pub bookmarks: Vec<SavedPath>,
     pub browser_profiles: Vec<SavedPath>,
     pub extension_notes: Vec<SavedPath>,
+    /// Recreate Start Menu shortcuts for saved exe apps on restore.
+    #[serde(default)]
+    pub shortcuts: bool,
+    /// Curated registry tweaks applied on restore.
+    #[serde(default)]
+    pub tweaks: TweakSelection,
+    /// Startup apps, scheduled tasks, and taskbar pins to save and restore.
+    #[serde(default)]
+    pub system: SystemChoice,
+    /// Embedded privacy.sexy flavor.
+    #[serde(default)]
+    pub privacy: PrivacyFlavor,
+    #[serde(default)]
+    pub privacy_revert: bool,
+    /// Debloat script choice.
+    #[serde(default)]
+    pub debloat: DebloatChoice,
+    /// Driver handling: download at restore, or use drivers staged in the snapshot.
+    #[serde(default)]
+    pub drivers: DriverMode,
 }
 
 #[derive(Debug, Clone)]
@@ -107,6 +255,10 @@ pub struct FileChoice {
     pub restore_to: Option<PathBuf>,
     pub bytes: u64,
     pub checked: bool,
+    /// Copy this folder back when `restore.cmd` runs.
+    pub restore: bool,
+    /// Owning app name when this is a discovered app config folder.
+    pub app: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -194,5 +346,35 @@ mod tests {
     fn format_bytes_uses_binary_units() {
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(2048), "2.0 KB");
+    }
+
+    #[test]
+    fn user_path_resolves_for_the_current_account() {
+        let saved = SavedPath {
+            label: "FileZilla".to_string(),
+            anchor: Anchor::AppData,
+            relative: "FileZilla".to_string(),
+            absolute: r"C:\Users\SomeoneElse\AppData\Roaming\FileZilla".to_string(),
+            rel_in_snapshot: "files/filezilla".to_string(),
+            restore: None,
+        };
+        let resolved = saved.resolve();
+        let appdata = env_path("APPDATA").expect("APPDATA");
+        assert_eq!(resolved, appdata.join("FileZilla"));
+        assert!(!resolved.to_string_lossy().contains("SomeoneElse"));
+    }
+
+    #[test]
+    fn older_snapshot_skips_desktop_and_keeps_app_folders() {
+        let desktop: SavedPath = serde_json::from_str(
+            r#"{"label":"Desktop","anchor":"user_profile","relative":"Desktop","rel_in_snapshot":"files/desktop"}"#,
+        )
+        .expect("desktop");
+        let app: SavedPath = serde_json::from_str(
+            r#"{"label":"FileZilla","anchor":"app_data","relative":"FileZilla","rel_in_snapshot":"files/filezilla"}"#,
+        )
+        .expect("app");
+        assert!(!desktop.include_on_restore());
+        assert!(app.include_on_restore());
     }
 }

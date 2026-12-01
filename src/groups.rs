@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
@@ -5,8 +6,9 @@ use serde_json::Value;
 use winreg::enums::HKEY_CURRENT_USER;
 use winreg::RegKey;
 
-use crate::model::{ExtensionChoice, FileChoice, LookSettings, ScanResult};
-use crate::util::{self, desktop_dir, dir_size, documents_dir, program_exists};
+use crate::choco_match::normalize;
+use crate::model::{AppEntry, ExtensionChoice, FileChoice, LookSettings, ScanResult};
+use crate::util::{self, dir_size, documents_dir, program_exists};
 
 pub fn discover() -> ScanResult {
     let mut files = Vec::new();
@@ -35,26 +37,10 @@ pub fn discover() -> ScanResult {
         push_file_group(&mut files, "Global gitignore", Some(ignore));
     }
 
-    for (label, path) in [
-        ("Desktop", desktop_dir()),
-        ("Documents", documents_dir()),
-        ("Downloads", home("Downloads").filter(|path| path.is_dir())),
-    ] {
-        if let Some(path) = path {
-            files.push(FileChoice {
-                label: label.to_string(),
-                bytes: dir_size(&path),
-                source: path,
-                restore_to: None,
-                checked: false,
-            });
-        }
-    }
-
     let extensions = editor_sets();
     let (bookmarks, browser_profiles) = browsers();
     if bookmarks.is_empty() {
-        notes.push("No Firefox, Chrome, or Edge bookmarks were found.".to_string());
+        notes.push("No browser bookmarks or extensions were found.".to_string());
     }
 
     ScanResult {
@@ -66,6 +52,89 @@ pub fn discover() -> ScanResult {
         browser_profiles,
         notes,
     }
+}
+
+/// Generic config folders: match `%APPDATA%`/`%LOCALAPPDATA%`/`%ProgramData%` folders to
+/// installed apps by name and install folder, so new apps are covered without hardcoding.
+pub fn app_config_folders(apps: &[AppEntry]) -> Vec<FileChoice> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    if apps.is_empty() {
+        return out;
+    }
+    let roots: Vec<PathBuf> = ["APPDATA", "LOCALAPPDATA", "ProgramData"]
+        .iter()
+        .filter_map(|var| util::env_path(var))
+        .collect();
+    let mut candidates: Vec<(PathBuf, String)> = Vec::new();
+    for root in &roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if util::is_cache_dir(&name) {
+                continue;
+            }
+            candidates.push((path.clone(), normalize(&name)));
+            let Ok(subs) = std::fs::read_dir(&path) else {
+                continue;
+            };
+            for sub in subs.filter_map(Result::ok) {
+                let sub_path = sub.path();
+                if !sub_path.is_dir() {
+                    continue;
+                }
+                let sub_name = sub.file_name().to_string_lossy().into_owned();
+                if util::is_cache_dir(&sub_name) {
+                    continue;
+                }
+                candidates.push((sub_path, normalize(&sub_name)));
+            }
+        }
+    }
+    for app in apps {
+        let keys = app_config_keys(app);
+        if keys.is_empty() {
+            continue;
+        }
+        for (path, name) in &candidates {
+            if keys.contains(name) && seen.insert(path.clone()) {
+                let mut entry = choice(format!("{} config", app.name), path.clone());
+                entry.app = Some(app.name.clone());
+                out.push(entry);
+            }
+        }
+    }
+    out
+}
+
+fn app_config_keys(app: &AppEntry) -> HashSet<String> {
+    let mut keys = HashSet::new();
+    let mut add = |value: &str| {
+        let norm = normalize(value);
+        if norm.len() >= 4 {
+            keys.insert(norm);
+        }
+    };
+    add(&app.name);
+    if let Some(files) = &app.app_files {
+        if let Some(folder) = &files.install_location {
+            if let Some(name) = Path::new(folder).file_name() {
+                add(&name.to_string_lossy());
+            }
+        }
+        if let Some(exe) = &files.exe_path {
+            if let Some(stem) = Path::new(exe).file_stem() {
+                add(&stem.to_string_lossy());
+            }
+        }
+    }
+    keys
 }
 
 fn push_dir(files: &mut Vec<FileChoice>, label: &str, path: Option<PathBuf>) {
@@ -89,6 +158,8 @@ fn choice(label: impl AsRef<str>, path: PathBuf) -> FileChoice {
         source: path,
         restore_to: None,
         checked: false,
+        restore: true,
+        app: None,
     }
 }
 
@@ -138,19 +209,27 @@ fn git_excludes() -> Option<PathBuf> {
 }
 
 fn editor_sets() -> Vec<ExtensionChoice> {
+    let Some(home) = util::env_path("USERPROFILE") else {
+        return Vec::new();
+    };
+    let homes = [
+        (
+            "codium",
+            "VSCodium",
+            home.join(".vscode-oss").join("extensions"),
+        ),
+        ("code", "VS Code", home.join(".vscode").join("extensions")),
+        ("cursor", "Cursor", home.join(".cursor").join("extensions")),
+    ];
     let mut sets = Vec::new();
-    if let Some(specs) = list_extensions("codium") {
+    for (editor, label, dir) in homes {
+        let specs = read_editor_extensions(&dir);
+        if specs.is_empty() {
+            continue;
+        }
         sets.push(ExtensionChoice {
-            label: format!("VSCodium extensions ({})", specs.len()),
-            editor: "codium".to_string(),
-            specs,
-            checked: false,
-        });
-    }
-    if let Some(specs) = list_extensions("code") {
-        sets.push(ExtensionChoice {
-            label: format!("VS Code extensions ({})", specs.len()),
-            editor: "code".to_string(),
+            label: format!("{label} extensions ({})", specs.len()),
+            editor: editor.to_string(),
             specs,
             checked: false,
         });
@@ -158,107 +237,217 @@ fn editor_sets() -> Vec<ExtensionChoice> {
     sets
 }
 
-fn list_extensions(command: &str) -> Option<Vec<String>> {
-    if !program_exists(command) {
+fn read_editor_extensions(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut specs = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        if let Some(spec) = extension_spec_from_dir(&path) {
+            specs.push(spec);
+        }
+    }
+    specs.sort();
+    specs
+}
+
+fn extension_spec_from_dir(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join("package.json")).ok()?;
+    extension_spec_from_package(&text)
+}
+
+pub(crate) fn extension_spec_from_package(json: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(json).ok()?;
+    let name = value.get("name")?.as_str()?.trim();
+    let publisher = value.get("publisher")?.as_str()?.trim();
+    if name.is_empty() || publisher.is_empty() {
         return None;
     }
-    let captured = util::run(command, &["--list-extensions", "--show-versions"]).ok()?;
-    let specs: Vec<String> = captured
-        .stdout
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect();
-    (!specs.is_empty()).then_some(specs)
+    match value.get("version").and_then(|item| item.as_str()) {
+        Some(version) if !version.is_empty() => Some(format!("{publisher}.{name}@{version}")),
+        _ => Some(format!("{publisher}.{name}")),
+    }
 }
 
 fn browsers() -> (Vec<FileChoice>, Vec<FileChoice>) {
     let mut bookmarks = Vec::new();
     let mut profiles = Vec::new();
-
-    if let Some(firefox) = appdata(r"Mozilla\Firefox") {
-        if let Some(ini) = firefox
-            .join("profiles.ini")
-            .is_file()
-            .then(|| firefox.join("profiles.ini"))
-        {
-            bookmarks.push(choice("Firefox profile list", ini));
-        }
-        if let Some(root) = firefox
-            .join("Profiles")
-            .is_dir()
-            .then(|| firefox.join("Profiles"))
-        {
-            if let Ok(entries) = std::fs::read_dir(&root) {
-                for entry in entries.filter_map(Result::ok) {
-                    let path = entry.path();
-                    if path.join("places.sqlite").is_file() {
-                        bookmarks.push(choice("Firefox bookmarks", path.join("places.sqlite")));
-                    }
-                    if path.join("extensions.json").is_file() {
-                        bookmarks.push(choice(
-                            "Firefox extension list",
-                            path.join("extensions.json"),
-                        ));
-                    }
-                    profiles.push(choice(
-                        format!("Firefox profile {}", entry.file_name().to_string_lossy()),
-                        path,
-                    ));
-                }
-            }
+    for (label, root) in firefox_roots() {
+        if let Some(root) = root.filter(|path| path.is_dir()) {
+            collect_firefox(label, &root, &mut bookmarks, &mut profiles);
         }
     }
-
-    for (label, root) in [
-        ("Chrome", local(r"Google\Chrome\User Data")),
-        ("Edge", local(r"Microsoft\Edge\User Data")),
-    ] {
-        let Some(root) = root.filter(|path| path.is_dir()) else {
-            continue;
-        };
-        collect_chromium(label, &root, &mut bookmarks);
-        profiles.push(choice(format!("{label} profile"), root));
+    for (label, root) in chromium_roots() {
+        if let Some(root) = root.filter(|path| path.is_dir()) {
+            collect_chromium(label, &root, &mut bookmarks);
+            profiles.push(choice(format!("{label} profile"), root));
+        }
     }
-
     (bookmarks, profiles)
 }
 
-fn collect_chromium(label: &str, root: &Path, bookmarks: &mut Vec<FileChoice>) {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
+fn firefox_roots() -> Vec<(&'static str, Option<PathBuf>)> {
+    vec![
+        ("Firefox", appdata(r"Mozilla\Firefox")),
+        ("LibreWolf", appdata("librewolf")),
+        ("Zen", appdata("zen")),
+        ("Floorp", appdata("Floorp")),
+        ("Waterfox", appdata("Waterfox")),
+    ]
+}
+
+fn chromium_roots() -> Vec<(&'static str, Option<PathBuf>)> {
+    vec![
+        ("Chrome", local(r"Google\Chrome\User Data")),
+        ("Helium", local(r"imput\Helium\User Data")),
+        ("Edge", local(r"Microsoft\Edge\User Data")),
+        ("Brave", local(r"BraveSoftware\Brave-Browser\User Data")),
+        ("Vivaldi", local(r"Vivaldi\User Data")),
+        ("Chromium", local(r"Chromium\User Data")),
+        ("Opera", appdata(r"Opera Software\Opera Stable")),
+        ("Opera GX", appdata(r"Opera Software\Opera GX Stable")),
+    ]
+}
+
+fn collect_firefox(
+    label: &str,
+    root: &Path,
+    bookmarks: &mut Vec<FileChoice>,
+    profiles: &mut Vec<FileChoice>,
+) {
+    let ini_path = root.join("profiles.ini");
+    let dirs = if let Ok(text) = std::fs::read_to_string(&ini_path) {
+        bookmarks.push(choice(format!("{label} profile list"), ini_path));
+        firefox_profile_dirs(root, &text)
+    } else if root.join("Profiles").is_dir() {
+        read_child_dirs(&root.join("Profiles"))
+    } else {
+        Vec::new()
     };
-    for entry in entries.filter_map(Result::ok) {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name != "Default" && !name.starts_with("Profile ") {
-            continue;
+    for path in dirs {
+        let folder = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "profile".to_string());
+        if path.join("places.sqlite").is_file() {
+            bookmarks.push(choice(
+                format!("{label} {folder} bookmarks"),
+                path.join("places.sqlite"),
+            ));
         }
-        let book = path.join("Bookmarks");
-        if book.is_file() {
-            bookmarks.push(choice(format!("{label} {name} bookmarks"), book));
+        if path.join("extensions.json").is_file() {
+            bookmarks.push(choice(
+                format!("{label} {folder} extensions"),
+                path.join("extensions.json"),
+            ));
         }
-        if let Some(note) = chromium_extension_note(&path) {
-            let dest = std::env::temp_dir()
-                .join("reinstall-helper")
-                .join(format!("{label}-{name}-extensions.txt"));
-            let parent = dest.parent().unwrap_or(Path::new("."));
-            if std::fs::create_dir_all(parent).is_ok() && std::fs::write(&dest, note).is_ok() {
-                let mut item = choice(format!("{label} {name} extension list"), dest);
-                item.restore_to = Some(path.join("reinstall-helper-extensions.txt"));
-                bookmarks.push(item);
-            }
+        if path.join("places.sqlite").is_file() || path.join("extensions.json").is_file() {
+            profiles.push(choice(format!("{label} profile {folder}"), path));
         }
     }
 }
 
-fn chromium_extension_note(profile: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(profile.join("Preferences")).ok()?;
-    let lines = chromium_extension_lines(&text);
-    (!lines.is_empty()).then(|| lines.join("\n"))
+pub(crate) fn firefox_profile_dirs(root: &Path, ini: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut path = None;
+    let mut relative = true;
+    for line in ini.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            push_firefox_profile(root, &mut path, relative, &mut out);
+            relative = true;
+        } else if let Some(value) = line.strip_prefix("Path=") {
+            path = Some(value.to_string());
+        } else if let Some(value) = line.strip_prefix("IsRelative=") {
+            relative = value.trim() != "0";
+        }
+    }
+    push_firefox_profile(root, &mut path, relative, &mut out);
+    out
 }
 
+fn push_firefox_profile(
+    root: &Path,
+    path: &mut Option<String>,
+    relative: bool,
+    out: &mut Vec<PathBuf>,
+) {
+    let Some(value) = path.take() else {
+        return;
+    };
+    let value = value.trim();
+    if value.is_empty() {
+        return;
+    }
+    let full = if relative {
+        root.join(value.replace('/', "\\"))
+    } else {
+        PathBuf::from(value)
+    };
+    if full.is_dir() {
+        out.push(full);
+    }
+}
+
+fn collect_chromium(label: &str, root: &Path, bookmarks: &mut Vec<FileChoice>) {
+    consider_chromium_profile(label, root, bookmarks);
+    for path in read_child_dirs(root) {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if name == "Default" || name.starts_with("Profile ") || name == "Guest Profile" {
+            consider_chromium_profile(label, &path, bookmarks);
+        }
+    }
+}
+
+fn consider_chromium_profile(label: &str, path: &Path, bookmarks: &mut Vec<FileChoice>) {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "profile".to_string());
+    let book = path.join("Bookmarks");
+    if book.is_file() {
+        bookmarks.push(choice(format!("{label} {name} bookmarks"), book));
+    }
+    let extensions = path.join("Extensions");
+    let count = read_child_dirs(&extensions)
+        .iter()
+        .filter(|dir| {
+            dir.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| !name.starts_with('.'))
+        })
+        .count();
+    if count > 0 {
+        bookmarks.push(choice(
+            format!("{label} {name} extensions ({count})"),
+            extensions,
+        ));
+    }
+}
+
+fn read_child_dirs(path: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(path)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect()
+}
+
+#[cfg(test)]
 pub(crate) fn chromium_extension_lines(text: &str) -> Vec<String> {
     let Ok(value) = serde_json::from_str::<Value>(text) else {
         return Vec::new();
@@ -308,6 +497,7 @@ pub fn read_look() -> LookSettings {
             relative: String::new(),
             absolute: path.to_string_lossy().to_string(),
             rel_in_snapshot: "files/wallpaper".to_string(),
+            restore: None,
         }),
         accent: dwm
             .as_ref()
@@ -336,6 +526,27 @@ pub fn read_look() -> LookSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_editor_package_identity() {
+        let json = r#"{"name":"eslint","publisher":"dbaeumer","version":"3.0.34"}"#;
+        assert_eq!(
+            extension_spec_from_package(json).as_deref(),
+            Some("dbaeumer.eslint@3.0.34")
+        );
+    }
+
+    #[test]
+    fn reads_relative_firefox_profiles() {
+        let ini = "[Profile0]\nName=default\nIsRelative=1\nPath=Profiles/abc.default\n";
+        let root =
+            std::env::temp_dir().join(format!("reinstall-helper-test-{}", std::process::id()));
+        let profile = root.join("Profiles").join("abc.default");
+        std::fs::create_dir_all(&profile).unwrap();
+        let found = firefox_profile_dirs(&root, ini);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(found, vec![profile]);
+    }
 
     #[test]
     fn reads_chromium_extension_ids() {

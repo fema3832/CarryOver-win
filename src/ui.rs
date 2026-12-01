@@ -1,46 +1,227 @@
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 use anyhow::Result;
 use eframe::egui;
 
-use crate::model::{format_bytes, AppEntry, ExtensionChoice, FileChoice, LookSettings, ScanResult};
-use crate::save::{self, SaveRequest};
+use crate::icons;
+use crate::model::{
+    format_bytes, AppEntry, AppSource, DebloatChoice, DriverMode, ExtensionChoice, FileChoice,
+    LookSettings, PrivacyFlavor, ScanResult, StartupEntry, SystemChoice, TaskEntry, TweakSelection,
+    APP_SAVE_LIMIT,
+};
+use crate::save::{
+    self, LoadedSnapshot, SaveOutcome, SaveRequest, StartupFileRef, StartupSelection,
+    SystemSelection,
+};
 use crate::scan;
 
 enum Msg {
-    ScanDone(Box<Result<ScanResult>>),
-    SaveDone(Result<()>),
+    Scan(Box<Result<ScanResult>>),
+    Load(Box<Result<LoadedSnapshot>>),
+    Save(Result<SaveOutcome>),
+    Progress(f32, String),
+    Tasks(Vec<TaskEntry>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConfirmAction {
+    Scan,
+    Load,
+    Save,
+    CheckShown,
+    ClearShown,
+    ClearPrograms,
+    RemoveGames,
+}
+
+struct StartupConfig {
+    entries: Vec<(StartupEntry, bool)>,
+    files: Vec<(StartupFileRef, bool)>,
+}
+
+struct TasksConfig {
+    tasks: Vec<(TaskEntry, bool)>,
+    saved: std::collections::HashSet<String>,
+}
+
+fn task_key(task: &TaskEntry) -> String {
+    format!("{}\\{}", task.path, task.name).to_lowercase()
+}
+
+fn standard_folders() -> Vec<FileChoice> {
+    let home = crate::util::env_path("USERPROFILE");
+    let candidates = [
+        ("Desktop", crate::util::desktop_dir()),
+        ("Documents", crate::util::documents_dir()),
+        ("Downloads", home.as_ref().map(|path| path.join("Downloads"))),
+        ("Music", home.as_ref().map(|path| path.join("Music"))),
+        ("Pictures", home.as_ref().map(|path| path.join("Pictures"))),
+        ("Videos", home.as_ref().map(|path| path.join("Videos"))),
+    ];
+    let mut out = Vec::new();
+    for (label, path) in candidates {
+        let Some(path) = path else { continue };
+        if !path.is_dir() {
+            continue;
+        }
+        out.push(FileChoice {
+            label: label.to_string(),
+            bytes: crate::util::dir_size(&path),
+            source: path,
+            restore_to: None,
+            checked: true,
+            restore: false,
+            app: None,
+        });
+    }
+    out
+}
+
+fn all_files(config: &[FileChoice], standard: &[FileChoice]) -> Vec<FileChoice> {
+    let mut out: Vec<FileChoice> = config.iter().chain(standard).cloned().collect();
+    for choice in &mut out {
+        choice.checked = true;
+    }
+    out
+}
+
+fn same_folder(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => left
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy()),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConfigView {
+    Startup,
+    Tasks,
+}
+
+impl ConfirmAction {
+    fn question(self) -> &'static str {
+        match self {
+            Self::Scan => "Scan this PC and merge programs and folders into the list?",
+            Self::Load => "Load the snapshot and replace the current list?",
+            Self::Save => "Save the checked items into the snapshot folder?",
+            Self::CheckShown => "Check every program that matches the filter?",
+            Self::ClearShown => "Uncheck every program that matches the filter?",
+            Self::ClearPrograms => "Remove the matching programs from the list?",
+            Self::RemoveGames => "Remove the game installs from the list?",
+        }
+    }
 }
 
 pub fn launch() -> Result<()> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1120.0, 780.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1120.0, 780.0])
+            .with_icon(icons::window_icon()),
         ..Default::default()
     };
     eframe::run_native(
         "Reinstall Helper",
         options,
-        Box::new(|_cc| Ok(Box::new(HelperApp::new()))),
+        Box::new(|cc| {
+            apply_dark_style(&cc.egui_ctx);
+            Ok(Box::new(HelperApp::new()))
+        }),
     )
     .map_err(|error| anyhow::anyhow!("{error}"))
+}
+
+fn apply_dark_style(ctx: &egui::Context) {
+    let panel = egui::Color32::from_rgb(30, 33, 40);
+    let window = egui::Color32::from_rgb(24, 26, 31);
+    let field = egui::Color32::from_rgb(17, 19, 23);
+    let surface = egui::Color32::from_rgb(42, 46, 56);
+    let surface_hi = egui::Color32::from_rgb(54, 60, 72);
+    let accent = egui::Color32::from_rgb(99, 102, 241);
+
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = panel;
+    visuals.window_fill = window;
+    visuals.extreme_bg_color = field;
+    visuals.faint_bg_color = surface;
+    visuals.hyperlink_color = egui::Color32::from_rgb(129, 140, 248);
+    visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(99, 102, 241, 110);
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
+    visuals.window_rounding = egui::Rounding::same(10.0);
+    visuals.menu_rounding = egui::Rounding::same(8.0);
+    let corner = egui::Rounding::same(6.0);
+    for widget in [
+        &mut visuals.widgets.noninteractive,
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.rounding = corner;
+    }
+    visuals.widgets.noninteractive.bg_fill = panel;
+    visuals.widgets.noninteractive.weak_bg_fill = panel;
+    visuals.widgets.inactive.bg_fill = surface;
+    visuals.widgets.inactive.weak_bg_fill = surface;
+    visuals.widgets.hovered.bg_fill = surface_hi;
+    visuals.widgets.hovered.weak_bg_fill = surface_hi;
+    visuals.widgets.active.bg_fill = accent;
+    visuals.widgets.active.weak_bg_fill = accent;
+    ctx.set_visuals(visuals);
+
+    let mut style = (*ctx.style()).clone();
+    style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.interact_size.y = 26.0;
+    style.spacing.window_margin = egui::Margin::same(10.0);
+    style.spacing.menu_margin = egui::Margin::same(8.0);
+    ctx.set_style(style);
 }
 
 struct HelperApp {
     snapshot_dir: String,
     filter: String,
     extra_folder: String,
+    custom_scripts: Vec<PathBuf>,
+    privacy: PrivacyFlavor,
+    privacy_revert: bool,
+    show_revert: bool,
+    debloat: DebloatChoice,
+    curated_remove_apps: bool,
+    show_curated: bool,
+    drivers: DriverMode,
     apps: Vec<AppEntry>,
     files: Vec<FileChoice>,
+    standard_folders: Vec<FileChoice>,
     extensions: Vec<ExtensionChoice>,
     bookmarks: Vec<FileChoice>,
     profiles: Vec<FileChoice>,
     look: LookSettings,
     look_checked: bool,
+    hide_games: bool,
+    shortcuts: bool,
+    tweaks: TweakSelection,
+    system: SystemChoice,
+    startup_config: Option<StartupConfig>,
+    tasks_config: Option<TasksConfig>,
+    tasks_loading: bool,
+    busy_log: Vec<String>,
+    config_view: Option<ConfigView>,
+    rewrite_files: bool,
+    synchronize: bool,
     log: String,
-    busy: bool,
+    busy: Option<String>,
+    progress: f32,
+    confirm: Option<ConfirmAction>,
     rx: Option<Receiver<Msg>>,
+    icons: HashMap<String, Option<egui::TextureHandle>>,
 }
 
 impl HelperApp {
@@ -52,227 +233,1481 @@ impl HelperApp {
             snapshot_dir: default_dir,
             filter: String::new(),
             extra_folder: String::new(),
+            custom_scripts: Vec::new(),
+            privacy: PrivacyFlavor::default(),
+            privacy_revert: false,
+            show_revert: false,
+            debloat: DebloatChoice::default(),
+            curated_remove_apps: true,
+            show_curated: false,
+            drivers: DriverMode::default(),
             apps: Vec::new(),
             files: Vec::new(),
+            standard_folders: standard_folders(),
             extensions: Vec::new(),
             bookmarks: Vec::new(),
             profiles: Vec::new(),
             look: empty_look(),
             look_checked: false,
+            hide_games: false,
+            shortcuts: false,
+            tweaks: TweakSelection::default(),
+            system: SystemChoice::default(),
+            startup_config: None,
+            tasks_config: None,
+            tasks_loading: false,
+            busy_log: Vec::new(),
+            config_view: None,
+            rewrite_files: false,
+            synchronize: false,
             log: "Scan this PC, check what should survive the reinstall, then Save.\n".to_string(),
-            busy: false,
+            busy: None,
+            progress: 0.0,
+            confirm: None,
             rx: None,
+            icons: HashMap::new(),
         }
     }
 
-    fn pump(&mut self, ctx: &egui::Context) {
+    fn pump(&mut self, _ctx: &egui::Context) {
         let Some(rx) = self.rx.take() else {
             return;
         };
         match rx.try_recv() {
-            Ok(Msg::ScanDone(result)) => {
-                self.busy = false;
+            Ok(Msg::Scan(result)) => {
+                self.busy = None;
+                self.icons.clear();
                 match *result {
                     Ok(scan) => {
-                        self.apps = scan.apps;
-                        self.files = scan.files;
-                        self.extensions = scan.extensions;
-                        self.bookmarks = scan.bookmarks;
-                        self.profiles = scan.browser_profiles;
+                        let previous = std::mem::take(&mut self.apps);
+                        let had_programs = !previous.is_empty();
+                        let (apps, added) = scan::merge_apps(&previous, scan.apps);
+                        self.apps = apps;
+                        self.files = merge_choices(std::mem::take(&mut self.files), scan.files);
+                        self.extensions =
+                            merge_extensions(std::mem::take(&mut self.extensions), scan.extensions);
+                        self.bookmarks =
+                            merge_choices(std::mem::take(&mut self.bookmarks), scan.bookmarks);
+                        self.profiles = merge_choices(
+                            std::mem::take(&mut self.profiles),
+                            scan.browser_profiles,
+                        );
                         self.look = scan.look;
                         for note in scan.notes {
                             self.log.push_str(&note);
                             self.log.push('\n');
                         }
-                        self.log
-                            .push_str(&format!("Found {} programs.\n", self.apps.len()));
+                        self.log.push_str(&format!(
+                            "Found {} programs, {} editor sets, {} browser items.\n",
+                            self.apps.len(),
+                            self.extensions.len(),
+                            self.bookmarks.len()
+                        ));
+                        if had_programs && added > 0 {
+                            self.log
+                                .push_str(&format!("{added} programs were not in the list yet.\n"));
+                        }
                     }
                     Err(error) => self.log.push_str(&format!("Scan failed: {error:#}\n")),
                 }
             }
-            Ok(Msg::SaveDone(result)) => {
-                self.busy = false;
+            Ok(Msg::Load(result)) => {
+                self.busy = None;
+                match *result {
+                    Ok(loaded) => self.apply_loaded(loaded),
+                    Err(error) => self.log.push_str(&format!("Load failed: {error:#}\n")),
+                }
+            }
+            Ok(Msg::Save(result)) => {
+                self.busy = None;
                 match result {
-                    Ok(()) => self.log.push_str(
-                        "Snapshot saved. After Windows is back, run restore.cmd in that folder.\n",
-                    ),
+                    Ok(outcome) => {
+                        let verb = if self.synchronize {
+                            "synchronized"
+                        } else {
+                            "updated"
+                        };
+                        if outcome.kept_files {
+                            self.log.push_str(&format!(
+                                "Snapshot saved. Stored folders were {verb}. Bookmarks were left as they were.\n"
+                            ));
+                        } else {
+                            self.log.push_str(&format!(
+                                "Snapshot saved. Files and bookmarks were {verb}.\n"
+                            ));
+                        }
+                        for note in outcome.notes {
+                            self.log.push_str(&note);
+                            self.log.push('\n');
+                        }
+                        self.log
+                            .push_str("After Windows is back, run restore.cmd in that folder.\n");
+                    }
                     Err(error) => self.log.push_str(&format!("Save failed: {error:#}\n")),
                 }
             }
+            Ok(Msg::Progress(value, text)) => {
+                self.progress = value.clamp(0.0, 1.0);
+                if self.busy_log.last() != Some(&text) {
+                    self.busy_log.push(text.clone());
+                    if self.busy_log.len() > 500 {
+                        self.busy_log.remove(0);
+                    }
+                    self.log.push_str(&text);
+                    self.log.push('\n');
+                }
+                self.busy = Some(text);
+                self.rx = Some(rx);
+            }
+            Ok(Msg::Tasks(discovered)) => {
+                self.tasks_loading = false;
+                self.apply_tasks_discovered(&discovered);
+            }
             Err(TryRecvError::Empty) => self.rx = Some(rx),
-            Err(TryRecvError::Disconnected) => self.busy = false,
-        }
-        if self.busy {
-            ctx.request_repaint();
+            Err(TryRecvError::Disconnected) => self.busy = None,
         }
     }
 
     fn start_scan(&mut self) {
-        if self.busy {
+        if self.busy.is_some() {
             return;
         }
-        self.busy = true;
+        self.busy = Some("Scanning this PC".to_string());
+        self.progress = 0.0;
         self.log
             .push_str("Scanning installed programs and config folders.\n");
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         thread::spawn(move || {
-            let _ = tx.send(Msg::ScanDone(Box::new(scan::scan())));
+            let progress_tx = tx.clone();
+            let progress = move |value: f32, text: &str| {
+                let _ = progress_tx.send(Msg::Progress(value, text.to_string()));
+            };
+            let result = scan::scan_with(&progress);
+            let _ = tx.send(Msg::Scan(Box::new(result)));
         });
     }
 
-    fn start_save(&mut self) {
-        if self.busy {
+    fn start_load(&mut self) {
+        if self.busy.is_some() {
             return;
         }
-        self.busy = true;
+        self.busy = Some("Loading snapshot".to_string());
+        self.progress = 0.15;
+        let dir = PathBuf::from(self.snapshot_dir.trim());
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        thread::spawn(move || {
+            let _ = tx.send(Msg::Progress(0.2, "Reading manifest".to_string()));
+            let loaded = save::load(&dir).map(|mut loaded| {
+                scan::attach_icons(&mut loaded.apps);
+                loaded
+            });
+            let _ = tx.send(Msg::Load(Box::new(loaded)));
+        });
+    }
+
+    fn apply_loaded(&mut self, loaded: LoadedSnapshot) {
+        let programs = loaded.apps.len();
+        let dir = self.snapshot_dir.trim().to_string();
+        self.apps = loaded.apps;
+        self.files = loaded.files;
+        self.standard_folders = standard_folders();
+        let mut index = 0;
+        while index < self.files.len() {
+            let restore = self.files[index].restore;
+            let source = self.files[index].source.clone();
+            if let Some(standard) = self
+                .standard_folders
+                .iter_mut()
+                .find(|standard| same_folder(&standard.source, &source))
+            {
+                standard.restore = restore;
+                self.files.remove(index);
+            } else {
+                index += 1;
+            }
+        }
+        self.extensions = loaded.extensions;
+        self.bookmarks = loaded.bookmarks;
+        self.profiles = loaded.profiles;
+        self.shortcuts = loaded.shortcuts;
+        self.tweaks = loaded.tweaks;
+        self.system = loaded.system;
+        self.privacy = loaded.privacy;
+        self.privacy_revert = loaded.privacy_revert;
+        self.debloat = loaded.debloat;
+        self.drivers = loaded.drivers;
+        self.startup_config = None;
+        self.tasks_config = None;
+        self.tasks_loading = false;
+        self.config_view = None;
+        if let Some(look) = loaded.look {
+            self.look = look;
+            self.look_checked = true;
+        } else {
+            self.look_checked = false;
+        }
+        self.icons.clear();
+        let checked = self.apps.iter().filter(|app| app.checked).count();
+        for note in loaded.notes {
+            self.log.push_str(&note);
+            self.log.push('\n');
+        }
+        self.log.push_str(&format!(
+            "Loaded {programs} programs from {dir}. {checked} are checked.\n"
+        ));
+        self.log
+            .push_str("Scan adds programs from this PC that are not in the snapshot yet.\n");
+    }
+
+    fn add_folder_path(&mut self, path: PathBuf) {
+        if !path.is_dir() {
+            self.log.push_str("That folder does not exist.\n");
+            return;
+        }
+        let label = path.display().to_string();
+        if self.files.iter().any(|choice| choice.source == path) {
+            self.log
+                .push_str(&format!("{label} is already in the list.\n"));
+            return;
+        }
+        let bytes = crate::util::dir_size(&path);
+        self.log.push_str(&format!(
+            "Added folder {label}. It is saved on the next Save.\n"
+        ));
+        self.files.push(FileChoice {
+            label,
+            source: path,
+            restore_to: None,
+            bytes,
+            checked: true,
+            restore: true,
+            app: None,
+        });
+        self.extra_folder.clear();
+    }
+
+    fn start_save(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.busy = Some("Saving snapshot".to_string());
+        self.progress = 0.0;
+        let startup_selection = self.startup_config.as_ref().map(|config| StartupSelection {
+            entries: config
+                .entries
+                .iter()
+                .filter(|(_, checked)| *checked)
+                .map(|(item, _)| item.clone())
+                .collect(),
+            files: config
+                .files
+                .iter()
+                .filter(|(_, checked)| *checked)
+                .map(|(item, _)| item.clone())
+                .collect(),
+        });
+        let tasks_selection = self.tasks_config.as_ref().map(|config| {
+            config
+                .tasks
+                .iter()
+                .filter(|(_, checked)| *checked)
+                .map(|(item, _)| item.clone())
+                .collect::<Vec<_>>()
+        });
+        let system_selection = if startup_selection.is_some() || tasks_selection.is_some() {
+            Some(SystemSelection {
+                startup: startup_selection,
+                tasks: tasks_selection,
+            })
+        } else {
+            None
+        };
         let request = SaveRequest {
             dir: PathBuf::from(&self.snapshot_dir),
+            privacy: self.privacy,
+            privacy_revert: self.privacy_revert,
+            debloat: self.debloat,
+            debloat_remove_apps: self.curated_remove_apps,
+            drivers: self.drivers,
+            scripts: self.custom_scripts.clone(),
+            system_selection,
             apps: self.apps.clone(),
-            files: self.files.clone(),
+            files: all_files(&self.files, &self.standard_folders),
             extensions: self.extensions.clone(),
             look: self.look.clone(),
             look_checked: self.look_checked,
             bookmarks: self.bookmarks.clone(),
             profiles: self.profiles.clone(),
+            shortcuts: self.shortcuts,
+            tweaks: self.tweaks,
+            system: self.system,
+            rewrite_files: self.rewrite_files,
+            synchronize: self.synchronize,
         };
         self.log.push_str("Saving the checked items.\n");
+        self.busy_log.clear();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         thread::spawn(move || {
-            let _ = tx.send(Msg::SaveDone(save::save(&request)));
+            let progress_tx = tx.clone();
+            let progress = move |value: f32, text: &str| {
+                let _ = progress_tx.send(Msg::Progress(value, text.to_string()));
+            };
+            let result = save::save(&request, &progress);
+            let _ = tx.send(Msg::Save(result));
         });
+    }
+
+    fn run_action(&mut self, action: ConfirmAction) {
+        match action {
+            ConfirmAction::Scan => self.start_scan(),
+            ConfirmAction::Load => self.start_load(),
+            ConfirmAction::Save => self.start_save(),
+            ConfirmAction::CheckShown => set_shown(&mut self.apps, &self.filter, true),
+            ConfirmAction::ClearShown => set_shown(&mut self.apps, &self.filter, false),
+            ConfirmAction::ClearPrograms => {
+                let before = self.apps.len();
+                let filter = self.filter.clone();
+                self.apps.retain(|app| !matches_filter(app, &filter));
+                let removed = before - self.apps.len();
+                self.log
+                    .push_str(&format!("Removed {removed} programs from the list.\n"));
+            }
+            ConfirmAction::RemoveGames => {
+                let count = scan::remove_game_exes(&mut self.apps);
+                self.log
+                    .push_str(&format!("Removed {count} games from the list.\n"));
+            }
+        }
+    }
+
+    fn toggle_games(&mut self) {
+        if !self.hide_games {
+            scan::mark_games(&mut self.apps);
+        }
+        self.hide_games = !self.hide_games;
+        let count = self.apps.iter().filter(|app| app.game).count();
+        let verb = if self.hide_games { "Hid" } else { "Showed" };
+        self.log.push_str(&format!("{verb} {count} games.\n"));
+    }
+
+    fn confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.confirm else {
+            return;
+        };
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("confirm_backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
+                ui.painter()
+                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(160));
+            });
+        let mut decision = None;
+        egui::Window::new("Confirm")
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_min_width(360.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(action.question());
+                });
+                ui.add_space(10.0);
+                let size = egui::vec2(96.0, 28.0);
+                ui.horizontal(|ui| {
+                    let spacing = ui.spacing().item_spacing.x;
+                    let total = size.x * 2.0 + spacing;
+                    let pad = ((ui.available_width() - total) / 2.0).max(0.0);
+                    ui.add_space(pad);
+                    if ui
+                        .add_sized(size, egui::Button::new("Cancel"))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        decision = Some(false);
+                    }
+                    if ui
+                        .add_sized(size, egui::Button::new("Yes"))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        decision = Some(true);
+                    }
+                });
+            });
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            decision = Some(false);
+        }
+        match decision {
+            Some(true) => {
+                self.confirm = None;
+                self.run_action(action);
+            }
+            Some(false) => self.confirm = None,
+            None => {}
+        }
+    }
+
+    fn system_config_dialog(&mut self, ctx: &egui::Context) {
+        let Some(view) = self.config_view else {
+            return;
+        };
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("system_config_backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
+                ui.painter()
+                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(160));
+            });
+        let mut close = false;
+        let mut scan = false;
+        let title = match view {
+            ConfigView::Startup => "Startup apps",
+            ConfigView::Tasks => "Scheduled tasks",
+        };
+        egui::Window::new(title)
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(true)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_min_width(520.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Scan this PC").clicked() {
+                        scan = true;
+                    }
+                    ui.label("Checked items are in the snapshot; scan adds this PC's items unchecked.");
+                });
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| match view {
+                        ConfigView::Startup => {
+                            if let Some(config) = self.startup_config.as_mut() {
+                                ui.label("Startup registry entries");
+                                for (entry, checked) in &mut config.entries {
+                                    ui.checkbox(
+                                        checked,
+                                        format!("{}  {}", entry.name, entry.command),
+                                    );
+                                }
+                                ui.add_space(6.0);
+                                ui.label("Startup folder shortcuts");
+                                for (file, checked) in &mut config.files {
+                                    let name = file
+                                        .source
+                                        .file_name()
+                                        .map(|name| name.to_string_lossy().to_string())
+                                        .unwrap_or_default();
+                                    ui.checkbox(checked, format!("[{}] {name}", file.folder));
+                                }
+                            }
+                        }
+                        ConfigView::Tasks => {
+                            if self.tasks_loading {
+                                ui.label("Scanning scheduled tasks…");
+                            } else if let Some(config) = self.tasks_config.as_mut() {
+                                let saved = &config.saved;
+                                for (task, checked) in &mut config.tasks {
+                                    let suffix = if saved.contains(&task_key(task)) {
+                                        "  (in snapshot)"
+                                    } else {
+                                        ""
+                                    };
+                                    ui.checkbox(
+                                        checked,
+                                        format!("{}{}{}", task.path, task.name, suffix),
+                                    );
+                                }
+                            }
+                        }
+                    });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                    if ui.button("Apply").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if scan {
+            match view {
+                ConfigView::Startup => self.merge_startup_scan(),
+                ConfigView::Tasks => self.start_task_scan(),
+            }
+        }
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if close {
+            self.config_view = None;
+        }
+    }
+
+    fn curated_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_curated {
+            return;
+        }
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("curated_backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
+                ui.painter()
+                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(160));
+            });
+        let mut close = false;
+        egui::Window::new("Curated debloat tweaks")
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label("Pick the tweaks the curated debloat should apply.");
+                ui.add_space(6.0);
+                ui.checkbox(&mut self.tweaks.ai, "AI (Recall, Copilot, Start web search)");
+                ui.checkbox(&mut self.tweaks.privacy, "Privacy and telemetry");
+                ui.checkbox(
+                    &mut self.tweaks.system,
+                    "System and Explorer (long paths, Game DVR, widgets)",
+                );
+                ui.checkbox(&mut self.tweaks.onedrive, "Disable OneDrive sync");
+                ui.checkbox(&mut self.curated_remove_apps, "Remove common bloat apps");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                    if ui.button("Apply").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if close {
+            self.show_curated = false;
+        }
+    }
+
+    fn revert_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_revert {
+            return;
+        }
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("revert_backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
+                ui.painter()
+                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(160));
+            });
+        let mut chosen = None;
+        let mut close = false;
+        egui::Window::new("Revert privacy script")
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label("Which revert script should run on this PC now?");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Standard").clicked() {
+                        chosen = Some(PrivacyFlavor::Standard);
+                    }
+                    if ui.button("Strict").clicked() {
+                        chosen = Some(PrivacyFlavor::Strict);
+                    }
+                    if ui.button("All").clicked() {
+                        chosen = Some(PrivacyFlavor::All);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if let Some(flavor) = chosen {
+            self.run_privacy_revert(flavor);
+            self.show_revert = false;
+        } else if close {
+            self.show_revert = false;
+        }
+    }
+
+    fn run_privacy_revert(&mut self, flavor: PrivacyFlavor) {
+        let temp = std::env::temp_dir().join("reinstall-helper-privacy-revert.bat");
+        match save::write_privacy_revert(&temp, flavor) {
+            Ok(true) => {
+                let path = temp.to_string_lossy().replace('\'', "''");
+                let script = format!(
+                    "Start-Process -FilePath 'cmd.exe' -ArgumentList '/c','\"{path}\"' -Verb RunAs -WindowStyle Hidden"
+                );
+                match crate::util::run_ps(&script) {
+                    Ok(captured) if captured.code == 0 => {
+                        self.log.push_str("Started the privacy revert (elevated).\n");
+                    }
+                    Ok(captured) => {
+                        self.log.push_str(&format!(
+                            "Privacy revert failed to start: {}\n",
+                            captured.stderr.trim()
+                        ));
+                    }
+                    Err(error) => {
+                        self.log
+                            .push_str(&format!("Privacy revert failed: {error:#}\n"));
+                    }
+                }
+            }
+            Ok(false) => self.log.push_str("No revert script available.\n"),
+            Err(error) => self
+                .log
+                .push_str(&format!("Privacy revert failed: {error:#}\n")),
+        }
+    }
+
+    fn build_startup_config(&self) -> StartupConfig {
+        let saved = save::saved_startup(Path::new(self.snapshot_dir.trim()));
+        let (entries, files) = save::discover_startup();
+        StartupConfig {
+            entries: entries
+                .into_iter()
+                .map(|entry| {
+                    let checked = saved.entries.iter().any(|saved| {
+                        saved.hive == entry.hive
+                            && saved.key.eq_ignore_ascii_case(&entry.key)
+                            && saved.name.eq_ignore_ascii_case(&entry.name)
+                    });
+                    (entry, checked)
+                })
+                .collect(),
+            files: files
+                .into_iter()
+                .map(|file| {
+                    let name = file
+                        .source
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let checked = saved
+                        .files
+                        .iter()
+                        .any(|(folder, saved)| folder == &file.folder && saved.eq_ignore_ascii_case(&name));
+                    (file, checked)
+                })
+                .collect(),
+        }
+    }
+
+    fn start_task_scan(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        let saved = save::saved_tasks(Path::new(self.snapshot_dir.trim()));
+        let config = self.tasks_config.get_or_insert_with(|| TasksConfig {
+            tasks: Vec::new(),
+            saved: std::collections::HashSet::new(),
+        });
+        config.saved = saved.iter().map(task_key).collect();
+        for task in &saved {
+            if config.tasks.iter().any(|(existing, _)| {
+                existing.name.eq_ignore_ascii_case(&task.name)
+                    && existing.path.eq_ignore_ascii_case(&task.path)
+            }) {
+                continue;
+            }
+            config.tasks.push((task.clone(), true));
+        }
+        self.tasks_loading = true;
+        self.config_view = Some(ConfigView::Tasks);
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        thread::spawn(move || {
+            let discovered = save::discover_tasks();
+            let _ = tx.send(Msg::Tasks(discovered));
+        });
+    }
+
+    fn apply_tasks_discovered(&mut self, discovered: &[TaskEntry]) {
+        let config = self.tasks_config.get_or_insert_with(|| TasksConfig {
+            tasks: Vec::new(),
+            saved: std::collections::HashSet::new(),
+        });
+        for task in discovered {
+            if config.tasks.iter().any(|(existing, _)| {
+                existing.name.eq_ignore_ascii_case(&task.name)
+                    && existing.path.eq_ignore_ascii_case(&task.path)
+            }) {
+                continue;
+            }
+            let checked = config.saved.contains(&task_key(task));
+            config.tasks.push((task.clone(), checked));
+        }
+    }
+
+    fn merge_startup_scan(&mut self) {
+        let Some(config) = self.startup_config.as_mut() else {
+            return;
+        };
+        let (entries, files) = save::discover_startup();
+        for entry in entries {
+            if config.entries.iter().any(|(existing, _)| {
+                existing.hive == entry.hive
+                    && existing.key.eq_ignore_ascii_case(&entry.key)
+                    && existing.name.eq_ignore_ascii_case(&entry.name)
+            }) {
+                continue;
+            }
+            config.entries.push((entry, false));
+        }
+        for file in files {
+            let name = file
+                .source
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if config.files.iter().any(|(existing, _)| {
+                existing.folder == file.folder
+                    && existing
+                        .source
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                        .eq_ignore_ascii_case(&name)
+            }) {
+                continue;
+            }
+            config.files.push((file, false));
+        }
+    }
+
+    fn program_icon(&mut self, ctx: &egui::Context, spec: &str) -> Option<egui::TextureHandle> {
+        if let Some(cached) = self.icons.get(spec) {
+            return cached.clone();
+        }
+        let texture = icons::image(spec).map(|image| {
+            ctx.load_texture(
+                spec,
+                image,
+                egui::TextureOptions {
+                    magnification: egui::TextureFilter::Linear,
+                    minification: egui::TextureFilter::Linear,
+                    ..Default::default()
+                },
+            )
+        });
+        self.icons.insert(spec.to_string(), texture.clone());
+        texture
     }
 }
 
 impl eframe::App for HelperApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump(ctx);
-        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
+        egui::TopBottomPanel::top("toolbar")
+            .frame(
+                egui::Frame::side_top_panel(&ctx.style())
+                    .inner_margin(egui::Margin::symmetric(10.0, 8.0)),
+            )
+            .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Snapshot");
-                ui.add(egui::TextEdit::singleline(&mut self.snapshot_dir).desired_width(420.0));
-                if ui.button("Browse").clicked() {
+                hint(ui.label("Snapshot"), "Folder this PC is saved into.");
+                hint(
+                    ui.add(egui::TextEdit::singleline(&mut self.snapshot_dir).desired_width(420.0)),
+                    "Path of the snapshot folder. Copy this folder to the new Windows.",
+                );
+                if hint(ui.button("Browse"), "Pick the snapshot folder.").clicked() {
                     if let Some(path) = rfd::FileDialog::new().pick_folder() {
                         self.snapshot_dir = path.to_string_lossy().to_string();
                     }
                 }
-                ui.add_enabled_ui(!self.busy, |ui| {
-                    if ui.button("Scan").clicked() {
-                        self.start_scan();
+                ui.add_enabled_ui(self.busy.is_none(), |ui| {
+                    if hint(
+                        ui.button("Scan"),
+                        "Read programs and folders from this PC. Checks you already set stay on.",
+                    )
+                    .clicked()
+                        && self.confirm.is_none()
+                    {
+                        if snapshot_is_empty(&self.snapshot_dir) {
+                            self.start_scan();
+                        } else {
+                            self.confirm = Some(ConfirmAction::Scan);
+                        }
                     }
-                    if ui.button("Save").clicked() {
-                        self.start_save();
+                    if hint(
+                        ui.button("Load"),
+                        "Open a snapshot and show the programs and folders it saved.",
+                    )
+                    .clicked()
+                        && self.confirm.is_none()
+                    {
+                        if self.apps.is_empty() {
+                            self.start_load();
+                        } else {
+                            self.confirm = Some(ConfirmAction::Load);
+                        }
+                    }
+                    if hint(
+                        ui.button("Save"),
+                        "Write the checked programs and folders into the snapshot folder.",
+                    )
+                    .clicked()
+                        && self.confirm.is_none()
+                    {
+                        self.confirm = Some(ConfirmAction::Save);
                     }
                 });
-                if self.busy {
-                    ui.spinner();
-                }
             });
             ui.horizontal(|ui| {
-                ui.label("Filter");
-                ui.text_edit_singleline(&mut self.filter);
-                if ui.button("Check shown").clicked() {
-                    set_shown(&mut self.apps, &self.filter, true);
+                hint(
+                    ui.label("Filter"),
+                    "Show programs whose name, package, or source contains this text.",
+                );
+                hint(
+                    ui.text_edit_singleline(&mut self.filter),
+                    "Leave this empty to show every program.",
+                );
+                if hint(
+                    ui.button("Check shown"),
+                    "Check every program that matches the filter.",
+                )
+                .clicked()
+                    && self.confirm.is_none()
+                {
+                    self.confirm = Some(ConfirmAction::CheckShown);
                 }
-                if ui.button("Clear shown").clicked() {
-                    set_shown(&mut self.apps, &self.filter, false);
+                if hint(
+                    ui.button("Uncheck shown"),
+                    "Uncheck every program that matches the filter.",
+                )
+                .clicked()
+                    && self.confirm.is_none()
+                {
+                    self.confirm = Some(ConfirmAction::ClearShown);
                 }
+                if hint(
+                    ui.button("Clear programs"),
+                    "Remove matching programs from the list. An empty filter removes the whole list.",
+                )
+                .clicked()
+                    && self.confirm.is_none()
+                {
+                    self.confirm = Some(ConfirmAction::ClearPrograms);
+                }
+                let hide_label = if self.hide_games {
+                    "Show games"
+                } else {
+                    "Hide games"
+                };
+                if hint(
+                    ui.button(hide_label),
+                    "Hide or show game installs in the list. Nothing is removed.",
+                )
+                .clicked()
+                    && self.confirm.is_none()
+                {
+                    self.toggle_games();
+                }
+                if hint(
+                    ui.button("Remove games"),
+                    "Remove Steam, Epic, and other game installs from the list. Rockstar Games SDK stays.",
+                )
+                .clicked()
+                    && self.confirm.is_none()
+                {
+                    self.confirm = Some(ConfirmAction::RemoveGames);
+                }
+                hint(
+                    ui.checkbox(&mut self.rewrite_files, "Rewrite files and bookmarks"),
+                    "Copy bookmarks, profiles, and look settings again. Leave this off to keep those copies.",
+                );
+                hint(
+                    ui.radio_value(&mut self.synchronize, false, "Update"),
+                    "Copy new and changed files. Files you removed from the original folder stay in the snapshot.",
+                );
+                hint(
+                    ui.radio_value(&mut self.synchronize, true, "Synchronize"),
+                    "Make the snapshot folder match the original. Files you removed from the original are removed from the snapshot too.",
+                );
             });
         });
 
         egui::TopBottomPanel::bottom("log")
             .resizable(true)
             .default_height(180.0)
+            .frame(
+                egui::Frame::side_top_panel(&ctx.style())
+                    .inner_margin(egui::Margin::symmetric(10.0, 6.0)),
+            )
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        ui.monospace(&self.log);
-                    });
+                scroll(ui, true, |ui| {
+                    ui.monospace(&self.log);
+                });
             });
+
+        egui::TopBottomPanel::bottom("status")
+            .frame(
+                egui::Frame::side_top_panel(&ctx.style())
+                    .inner_margin(egui::Margin::symmetric(10.0, 5.0)),
+            )
+            .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(text) = &self.busy {
+                    let value = self.progress.clamp(0.0, 1.0);
+                    ui.add(
+                        egui::ProgressBar::new(value)
+                            .desired_width(320.0)
+                            .text(format!("{:.0}%  {text}", value * 100.0)),
+                    );
+                } else {
+                    let checked = self.apps.iter().filter(|app| app.checked).count();
+                    ui.label(format!(
+                        "{} programs ({} checked) - {} folder groups",
+                        self.apps.len(),
+                        checked,
+                        self.files.len()
+                    ));
+                }
+            });
+        });
 
         egui::SidePanel::right("options")
             .resizable(true)
             .default_width(360.0)
+            .frame(
+                egui::Frame::side_top_panel(&ctx.style())
+                    .inner_margin(egui::Margin::symmetric(8.0, 6.0)),
+            )
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                scroll(ui, false, |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
                     ui.heading("Files and settings");
-                    ui.checkbox(
-                        &mut self.look_checked,
-                        "Wallpaper, color, taskbar, Explorer",
+                    hint(
+                        ui.checkbox(
+                            &mut self.look_checked,
+                            "Wallpaper, color, taskbar, Explorer",
+                        ),
+                        "Save the wallpaper, accent color, taskbar alignment, and Explorer settings.",
+                    );
+                    hint(
+                        ui.checkbox(&mut self.shortcuts, "Create Start Menu shortcuts on restore"),
+                        "For saved exe apps, create a Start Menu shortcut when restore copies them back.",
                     );
                     ui.separator();
-                    for choice in &mut self.files {
-                        row(ui, &mut choice.checked, &choice.label, choice.bytes);
-                    }
-                    ui.separator();
-                    ui.label("Editor extensions");
-                    for set in &mut self.extensions {
-                        ui.checkbox(&mut set.checked, &set.label);
-                    }
-                    ui.separator();
-                    ui.label("Bookmarks and extension lists");
-                    for choice in &mut self.bookmarks {
-                        row(ui, &mut choice.checked, &choice.label, choice.bytes);
-                    }
-                    ui.separator();
-                    ui.label("Full browser profiles");
-                    for choice in &mut self.profiles {
-                        row(ui, &mut choice.checked, &choice.label, choice.bytes);
-                    }
-                    ui.separator();
+                    hint(
+                        ui.label("Startup and taskbar"),
+                        "Save programs that start with Windows and the pinned taskbar apps.",
+                    );
                     ui.horizontal(|ui| {
-                        ui.text_edit_singleline(&mut self.extra_folder);
-                        if ui.button("Add folder").clicked() {
-                            let path = PathBuf::from(self.extra_folder.trim());
-                            if path.is_dir() {
-                                let bytes = crate::util::dir_size(&path);
-                                let label = path
-                                    .file_name()
-                                    .map(|name| name.to_string_lossy().to_string())
-                                    .unwrap_or_else(|| path.display().to_string());
-                                self.files.push(FileChoice {
-                                    label,
-                                    source: path,
-                                    restore_to: None,
-                                    bytes,
-                                    checked: true,
-                                });
-                                self.extra_folder.clear();
-                            } else {
-                                self.log.push_str("That folder does not exist.\n");
+                        hint(
+                            ui.checkbox(&mut self.system.startup, "Startup apps"),
+                            "Save Run registry entries and Startup folder shortcuts, then restore them.",
+                        );
+                        let label = if self.startup_config.is_some() {
+                            "Configure… (custom)"
+                        } else {
+                            "Configure…"
+                        };
+                        if hint(ui.button(label), "Choose which startup apps are saved.").clicked() {
+                            if self.startup_config.is_none() {
+                                self.startup_config = Some(self.build_startup_config());
+                            }
+                            self.config_view = Some(ConfigView::Startup);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        hint(
+                            ui.checkbox(&mut self.system.scheduled_tasks, "Scheduled tasks"),
+                            "Export non-Microsoft scheduled tasks and register them again on restore.",
+                        );
+                        let label = if self.tasks_config.is_some() {
+                            "Configure… (custom)"
+                        } else {
+                            "Configure…"
+                        };
+                        if hint(ui.button(label), "Choose which scheduled tasks are saved.").clicked() {
+                            self.start_task_scan();
+                        }
+                    });
+                    hint(
+                        ui.checkbox(&mut self.system.taskbar, "Taskbar pins"),
+                        "Save pinned taskbar shortcuts and the taskband layout (best effort).",
+                    );
+                    ui.separator();
+                    hint(
+                        ui.label("Folders and app configs"),
+                        "Every folder listed here is saved into the snapshot. The checkbox restores it on the new Windows; unchecked means it is saved but not copied back.",
+                    );
+                    ui.horizontal(|ui| {
+                        if hint(ui.button("Restore all"), "Restore every folder in this list.")
+                            .clicked()
+                        {
+                            for choice in &mut self.files {
+                                choice.restore = true;
+                            }
+                        }
+                        if hint(ui.button("Restore none"), "Save every folder but restore none.")
+                            .clicked()
+                        {
+                            for choice in &mut self.files {
+                                choice.restore = false;
+                            }
+                        }
+                        if hint(
+                            ui.button("Delete configs of unchecked apps"),
+                            "Remove discovered app config folders whose app is not checked in the list on the left.",
+                        )
+                        .clicked()
+                        {
+                            let checked: std::collections::HashSet<String> = self
+                                .apps
+                                .iter()
+                                .filter(|app| app.checked)
+                                .map(|app| app.name.to_lowercase())
+                                .collect();
+                            self.files.retain(|choice| match &choice.app {
+                                Some(name) => checked.contains(&name.to_lowercase()),
+                                None => true,
+                            });
+                        }
+                    });
+                    let mut remove_file = None;
+                    for (index, choice) in self.files.iter_mut().enumerate() {
+                        let path = choice.source.display().to_string();
+                        let label = if choice.label == path {
+                            choice.label.clone()
+                        } else {
+                            format!("{}  {path}", choice.label)
+                        };
+                        ui.horizontal(|ui| {
+                            hint(
+                                ui.checkbox(
+                                    &mut choice.restore,
+                                    format!("{label} ({})", format_bytes(choice.bytes)),
+                                ),
+                                "Checked: copied back on restore. Unchecked: saved only.",
+                            );
+                            if remove_button(ui) {
+                                remove_file = Some(index);
+                            }
+                        });
+                    }
+                    if let Some(index) = remove_file {
+                        self.files.remove(index);
+                    }
+                    ui.separator();
+                    hint(
+                        ui.label("Editor extensions"),
+                        "Extensions for VS Code, VSCodium, and Cursor. Checked sets are installed on restore.",
+                    );
+                    for set in &mut self.extensions {
+                        hint(
+                            ui.checkbox(&mut set.checked, &set.label),
+                            "Install these extensions again on the new Windows.",
+                        );
+                    }
+                    ui.separator();
+                    hint(
+                        ui.label("Bookmarks and extension lists"),
+                        "Bookmark files and the list of browser extensions. Smaller than a full profile.",
+                    );
+                    let mut remove_bookmark = None;
+                    for (index, choice) in self.bookmarks.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            row(
+                                ui,
+                                &mut choice.checked,
+                                &choice.label,
+                                choice.bytes,
+                                "Save this bookmark and extension list.",
+                            );
+                            if remove_button(ui) {
+                                remove_bookmark = Some(index);
+                            }
+                        });
+                    }
+                    if let Some(index) = remove_bookmark {
+                        self.bookmarks.remove(index);
+                    }
+                    ui.separator();
+                    hint(
+                        ui.label("Full browser profiles"),
+                        "The whole browser profile, including history and logins stored in it.",
+                    );
+                    let mut remove_profile = None;
+                    for (index, choice) in self.profiles.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            row(
+                                ui,
+                                &mut choice.checked,
+                                &choice.label,
+                                choice.bytes,
+                                "Save this whole browser profile.",
+                            );
+                            if remove_button(ui) {
+                                remove_profile = Some(index);
+                            }
+                        });
+                    }
+                    if let Some(index) = remove_profile {
+                        self.profiles.remove(index);
+                    }
+                    ui.separator();
+                    hint(
+                        ui.label("Add folders to save:"),
+                        "These standard folders are always saved. Check one to also restore it; use × to skip saving it. Add any other folder below.",
+                    );
+                    ui.horizontal(|ui| {
+                        if hint(ui.button("Restore all"), "Restore every standard folder.")
+                            .clicked()
+                        {
+                            for choice in &mut self.standard_folders {
+                                choice.restore = true;
+                            }
+                        }
+                        if hint(ui.button("Restore none"), "Save them but restore none.")
+                            .clicked()
+                        {
+                            for choice in &mut self.standard_folders {
+                                choice.restore = false;
                             }
                         }
                     });
+                    let mut remove_standard = None;
+                    for (index, choice) in self.standard_folders.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            hint(
+                                ui.checkbox(
+                                    &mut choice.restore,
+                                    format!("{} ({})", choice.label, format_bytes(choice.bytes)),
+                                ),
+                                "Checked: copied back on restore. Unchecked: saved only.",
+                            );
+                            if remove_button(ui) {
+                                remove_standard = Some(index);
+                            }
+                        });
+                    }
+                    if let Some(index) = remove_standard {
+                        self.standard_folders.remove(index);
+                    }
+                    ui.horizontal(|ui| {
+                        let width = (ui.available_width() - 150.0).max(40.0);
+                        hint(
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.extra_folder)
+                                    .desired_width(width),
+                            ),
+                            "Type a folder path, or use Browse.",
+                        );
+                        if hint(ui.button("Browse"), "Pick a folder and add it to the list.")
+                            .clicked()
+                        {
+                            if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                                self.add_folder_path(path);
+                            }
+                        }
+                        if hint(ui.button("Add"), "Add the path in the box. It is stored on the next Save.")
+                            .clicked()
+                        {
+                            let path = PathBuf::from(self.extra_folder.trim());
+                            self.add_folder_path(path);
+                        }
+                    });
+                    ui.separator();
+                    hint(
+                        ui.label("Privacy script (privacy.sexy)"),
+                        "Embedded privacy.sexy script written as privacy-script.bat on restore.",
+                    );
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut self.privacy, PrivacyFlavor::None, "None");
+                        ui.radio_value(&mut self.privacy, PrivacyFlavor::Standard, "Standard");
+                        ui.radio_value(&mut self.privacy, PrivacyFlavor::Strict, "Strict");
+                        ui.radio_value(&mut self.privacy, PrivacyFlavor::All, "All");
+                    });
+                    if hint(
+                        ui.button("Revert privacy script…"),
+                        "Undo a previously applied privacy script on this PC. Only useful if it was already run once.",
+                    )
+                    .clicked()
+                    {
+                        self.show_revert = true;
+                    }
+                    hint(
+                        ui.label("Debloat"),
+                        "Choose an optional debloat script for restore.",
+                    );
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut self.debloat, DebloatChoice::None, "None");
+                        ui.radio_value(&mut self.debloat, DebloatChoice::Curated, "Curated");
+                        ui.radio_value(
+                            &mut self.debloat,
+                            DebloatChoice::Win11Debloat,
+                            "Win11Debloat",
+                        );
+                        if hint(
+                            ui.button("Configure curated…"),
+                            "Choose which tweaks the curated debloat applies.",
+                        )
+                        .clicked()
+                        {
+                            self.show_curated = true;
+                        }
+                    });
+                    hint(
+                        ui.label("Drivers"),
+                        "Online: at restore, download only the drivers this PC needs (needs internet). Offline: use this PC's own drivers copied into the snapshot; no internet, but it will not cover a different PC.",
+                    );
+                    ui.horizontal(|ui| {
+                        hint(
+                            ui.radio_value(&mut self.drivers, DriverMode::Online, "Online"),
+                            "Download the needed drivers at restore. Needs internet.",
+                        );
+                        hint(
+                            ui.radio_value(&mut self.drivers, DriverMode::Offline, "Offline"),
+                            "Copy this PC's drivers into the snapshot and install them offline. Machine-specific: not for a different PC.",
+                        );
+                    });
+                    if self.drivers == DriverMode::Offline {
+                        ui.label("Offline = this PC only: the Save downloads this PC's clean drivers (NVIDIA/Lenovo/SDIO packs) and copies the local driver cache into the snapshot.");
+                    }
+                    ui.separator();
+                    hint(
+                        ui.label("Custom scripts"),
+                        "Extra .bat/.cmd/.ps1 files copied into the snapshot scripts\\ folder and run on restore.",
+                    );
+                    if hint(ui.button("Add script…"), "Pick scripts to run on restore.").clicked() {
+                        if let Some(paths) = rfd::FileDialog::new()
+                            .add_filter("Scripts", &["bat", "cmd", "ps1"])
+                            .pick_files()
+                        {
+                            for path in paths {
+                                if !self.custom_scripts.contains(&path) {
+                                    self.custom_scripts.push(path);
+                                }
+                            }
+                        }
+                    }
+                    let mut remove_script = None;
+                    for (index, path) in self.custom_scripts.iter().enumerate() {
+                        let name = path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().to_string())
+                            .unwrap_or_else(|| path.display().to_string());
+                        ui.horizontal(|ui| {
+                            ui.label(name);
+                            if remove_button(ui) {
+                                remove_script = Some(index);
+                            }
+                        });
+                    }
+                    if let Some(index) = remove_script {
+                        self.custom_scripts.remove(index);
+                    }
                 });
             });
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Programs");
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for app in self
-                    .apps
-                    .iter_mut()
-                    .filter(|app| matches_filter(app, &self.filter))
-                {
-                    let note = app.note.as_deref().unwrap_or("");
-                    let version = app.version.as_deref().unwrap_or("");
-                    let label = format!(
-                        "[{}] {} {} {version} {note}",
-                        app.source.label(),
-                        app.name,
-                        app.id
-                    );
-                    ui.checkbox(&mut app.checked, label);
+            hint(
+                ui.heading("Programs"),
+                "Checked programs are written into the snapshot and installed on restore.",
+            );
+            let filter = self.filter.clone();
+            let hide_games = self.hide_games;
+            let shown: Vec<usize> = self
+                .apps
+                .iter()
+                .enumerate()
+                .filter(|(_, app)| matches_filter(app, &filter) && !(hide_games && app.game))
+                .map(|(index, _)| index)
+                .collect();
+            let specs: Vec<String> = shown
+                .iter()
+                .filter_map(|index| self.apps[*index].icon.clone())
+                .collect();
+            for spec in specs {
+                let _ = self.program_icon(ctx, &spec);
+            }
+            scroll(ui, false, |ui| {
+                for (row, index) in shown.into_iter().enumerate() {
+                    let note = self.apps[index].note.clone().unwrap_or_default();
+                    let version = self.apps[index].version.clone().unwrap_or_default();
+                    let source = self.apps[index].source.label().to_string();
+                    let name = self.apps[index].name.clone();
+                    let id = self.apps[index].id.clone();
+                    let spec = self.apps[index].icon.clone();
+                    let texture = spec.and_then(|spec| self.icons.get(&spec).cloned().flatten());
+                    let payload = if self.apps[index].source == AppSource::Exe {
+                        let bytes = self.apps[index].payload_bytes;
+                        if bytes == 0 {
+                            String::new()
+                        } else if bytes > APP_SAVE_LIMIT {
+                            format!(" [{} - large, check to save anyway]", format_bytes(bytes))
+                        } else {
+                            format!(" [{}]", format_bytes(bytes))
+                        }
+                    } else {
+                        String::new()
+                    };
+                    let label = format!("[{source}] {name} {id} {version}{payload} {note}");
+                    let fill = if row % 2 == 0 {
+                        egui::Color32::from_rgb(36, 40, 49)
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    };
+                    egui::Frame::none()
+                        .fill(fill)
+                        .rounding(egui::Rounding::same(4.0))
+                        .inner_margin(egui::Margin::symmetric(6.0, 3.0))
+                        .show(ui, |ui| {
+                            let width = ui.available_width();
+                            ui.set_min_width(width);
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut self.apps[index].checked, "")
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if let Some(texture) = &texture {
+                                    ui.add(
+                                        egui::Image::new(texture)
+                                            .fit_to_exact_size(egui::vec2(16.0, 16.0)),
+                                    );
+                                }
+                                ui.label(label);
+                            });
+                        });
                 }
             });
         });
+        self.overlay(ctx);
+        self.confirm_dialog(ctx);
+        self.system_config_dialog(ctx);
+        self.revert_dialog(ctx);
+        self.curated_dialog(ctx);
+        if self.busy.is_some() || self.tasks_loading {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
     }
 }
 
-fn row(ui: &mut egui::Ui, checked: &mut bool, label: &str, bytes: u64) {
-    ui.checkbox(checked, format!("{label} ({})", format_bytes(bytes)));
+impl HelperApp {
+    fn overlay(&self, ctx: &egui::Context) {
+        let Some(text) = &self.busy else {
+            return;
+        };
+        egui::Area::new(egui::Id::new("busy"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(440.0);
+                    ui.set_max_width(640.0);
+                    ui.label(text);
+                    if !self.busy_log.is_empty() {
+                        egui::CollapsingHeader::new("Details").show(ui, |ui| {
+                            ui.set_min_width(420.0);
+                            egui::ScrollArea::both()
+                                .max_height(300.0)
+                                .auto_shrink([false, false])
+                                .stick_to_bottom(true)
+                                .show(ui, |ui| {
+                                    ui.style_mut().wrap_mode =
+                                        Some(egui::TextWrapMode::Extend);
+                                    for line in &self.busy_log {
+                                        ui.monospace(line);
+                                    }
+                                });
+                        });
+                    }
+                });
+            });
+    }
+}
+
+fn merge_choices(previous: Vec<FileChoice>, mut scanned: Vec<FileChoice>) -> Vec<FileChoice> {
+    for old in previous {
+        if let Some(found) = scanned
+            .iter_mut()
+            .find(|item| item.source == old.source || item.label == old.label)
+        {
+            if old.checked {
+                found.checked = true;
+            }
+            found.restore = old.restore;
+        } else {
+            scanned.push(old);
+        }
+    }
+    scanned
+}
+
+fn merge_extensions(
+    previous: Vec<ExtensionChoice>,
+    mut scanned: Vec<ExtensionChoice>,
+) -> Vec<ExtensionChoice> {
+    for old in previous {
+        if let Some(found) = scanned.iter_mut().find(|item| item.editor == old.editor) {
+            if old.checked {
+                found.checked = true;
+            }
+        } else {
+            scanned.push(old);
+        }
+    }
+    scanned
+}
+
+fn scroll(ui: &mut egui::Ui, stick_to_bottom: bool, add: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .stick_to_bottom(stick_to_bottom)
+        .show(ui, add);
+}
+
+fn hint(response: egui::Response, text: &str) -> egui::Response {
+    let response = response.on_hover_text(text);
+    if response.sense.click && !response.sense.drag {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+fn remove_button(ui: &mut egui::Ui) -> bool {
+    hint(ui.small_button("x"), "Remove this from the list.").clicked()
+}
+
+fn row(ui: &mut egui::Ui, checked: &mut bool, label: &str, bytes: u64, tip: &str) {
+    hint(
+        ui.checkbox(checked, format!("{label} ({})", format_bytes(bytes))),
+        tip,
+    );
+}
+
+fn snapshot_is_empty(dir: &str) -> bool {
+    let path = Path::new(dir.trim());
+    match std::fs::read_dir(path) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(_) => true,
+    }
 }
 
 fn matches_filter(app: &AppEntry, filter: &str) -> bool {

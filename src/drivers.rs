@@ -17,9 +17,169 @@ pub fn install(log: &mut LogFile) -> Result<()> {
     wait_for_network(log);
     block_windows_update_drivers(log)?;
     install_nvidia(log, &work)?;
+    install_oem_enterprise(log)?;
     install_lenovo(log, &work)?;
     install_sdio(log, &work)?;
     Ok(())
+}
+
+fn install_oem_enterprise(log: &mut LogFile) -> Result<()> {
+    let Some((manufacturer, model)) = computer()? else {
+        log.line("Could not read the OEM. Skipping the enterprise driver tool.");
+        return Ok(());
+    };
+    let lower = manufacturer.to_ascii_lowercase();
+    log.line(&format!("OEM: {manufacturer} {model}"));
+    if lower.contains("dell") {
+        run_dell_update(log)
+    } else if lower.contains("hp") || lower.contains("hewlett") {
+        run_hp_update(log)
+    } else if lower.contains("lenovo") {
+        log.line("Lenovo uses the SCCM driver pack.");
+        Ok(())
+    } else if ["asus", "acer", "micro-star", "microstar", "msi"]
+        .iter()
+        .any(|key| lower.contains(key))
+    {
+        log.line(&format!(
+            "No clean enterprise driver tool for {manufacturer}; Snappy Driver Installer fills missing drivers."
+        ));
+        Ok(())
+    } else {
+        log.line("Unknown OEM; Snappy Driver Installer fills missing drivers.");
+        Ok(())
+    }
+}
+
+fn ensure_choco(log: &mut LogFile) -> bool {
+    if util::program_exists("choco") {
+        return true;
+    }
+    log.line("Installing Chocolatey for the OEM driver tool.");
+    let script = "Set-ExecutionPolicy Bypass -Scope Process -Force; iex ((New-Object System.Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1'))";
+    match util::run_ps(script) {
+        Ok(captured) if captured.code == 0 => util::program_exists("choco"),
+        Ok(captured) => {
+            log.line(&format!(
+                "Chocolatey install failed: {}",
+                captured.stderr.trim()
+            ));
+            false
+        }
+        Err(error) => {
+            log.line(&format!("Chocolatey install failed: {error:#}"));
+            false
+        }
+    }
+}
+
+fn run_dell_update(log: &mut LogFile) -> Result<()> {
+    if !ensure_choco(log) {
+        return Ok(());
+    }
+    log.line("Installing Dell Command | Update.");
+    let captured = util::run(
+        "choco",
+        &["install", "dellcommandupdate", "-y", "--no-progress"],
+    )?;
+    log.line(captured.stdout.trim());
+    let dcu = find_exe(&[
+        r"C:\Program Files\Dell\CommandUpdate\dcu-cli.exe",
+        r"C:\Program Files (x86)\Dell\CommandUpdate\dcu-cli.exe",
+    ])
+    .or_else(|| search_exe(Path::new(r"C:\Program Files\Dell"), "dcu-cli.exe"));
+    let Some(dcu) = dcu else {
+        log.line("Dell Command | Update CLI was not found.");
+        return Ok(());
+    };
+    log.line("Applying Dell driver updates.");
+    let captured = util::run(
+        &dcu.to_string_lossy(),
+        &[
+            "/applyUpdates",
+            "-updateType=driver",
+            "-silent",
+            "-reboot=disable",
+        ],
+    )?;
+    log.line(captured.stdout.trim());
+    log.line(&format!("Dell Command | Update exit {}", captured.code));
+    log.line("Removing Dell Command | Update to keep the system clean.");
+    let _ = util::run(
+        "choco",
+        &["uninstall", "dellcommandupdate", "-y", "--no-progress"],
+    );
+    Ok(())
+}
+
+fn run_hp_update(log: &mut LogFile) -> Result<()> {
+    if !ensure_choco(log) {
+        return Ok(());
+    }
+    log.line("Installing HP Image Assistant.");
+    let captured = util::run(
+        "choco",
+        &["install", "hpimageassistant", "-y", "--no-progress"],
+    )?;
+    log.line(captured.stdout.trim());
+    let hpia = search_exe(
+        Path::new(r"C:\ProgramData\chocolatey\lib\hpimageassistant"),
+        "HPImageAssistant.exe",
+    )
+    .or_else(|| {
+        search_exe(
+            Path::new(r"C:\Program Files\HP\HP Image Assistant"),
+            "HPImageAssistant.exe",
+        )
+    });
+    let Some(hpia) = hpia else {
+        log.line("HP Image Assistant was not found.");
+        return Ok(());
+    };
+    log.line("Installing HP recommended drivers.");
+    let captured = util::run(
+        &hpia.to_string_lossy(),
+        &[
+            "/Operation:Analyze",
+            "/Category:Drivers",
+            "/Action:Install",
+            "/InstallType:AutoInstallable",
+            "/Silent",
+        ],
+    )?;
+    log.line(captured.stdout.trim());
+    log.line(&format!("HP Image Assistant exit {}", captured.code));
+    log.line("Removing HP Image Assistant to keep the system clean.");
+    let _ = util::run(
+        "choco",
+        &["uninstall", "hpimageassistant", "-y", "--no-progress"],
+    );
+    Ok(())
+}
+
+fn find_exe(candidates: &[&str]) -> Option<PathBuf> {
+    candidates
+        .iter()
+        .map(PathBuf::from)
+        .find(|path| path.is_file())
+}
+
+fn search_exe(root: &Path, name: &str) -> Option<PathBuf> {
+    if !root.is_dir() {
+        return None;
+    }
+    walkdir::WalkDir::new(root)
+        .max_depth(4)
+        .into_iter()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path().to_path_buf())
+        .find(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .is_some_and(|value| value.eq_ignore_ascii_case(name))
+        })
 }
 
 fn wait_for_network(log: &mut LogFile) {
@@ -294,6 +454,171 @@ fn find_sdio(root: &Path) -> Option<PathBuf> {
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| name.to_ascii_lowercase().starts_with("sdio_x64"))
         })
+}
+
+pub fn prepare_offline(
+    target: &Path,
+    log: &mut LogFile,
+    progress: &dyn Fn(f32, &str),
+) -> Result<()> {
+    fs::create_dir_all(target)?;
+    progress(0.62, "Preparing offline drivers");
+    wait_for_network(log);
+    prepare_nvidia(target, log, progress)?;
+    prepare_lenovo(target, log, progress)?;
+    prepare_sdio_offline(target, log, progress)?;
+    log.line("Offline drivers: NVIDIA, Lenovo and SDIO prepared where available.");
+    Ok(())
+}
+
+fn run_in(dir: &Path, program: &str, args: &[&str]) -> Result<util::Captured> {
+    let output = util::command(program)
+        .args(args)
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .with_context(|| format!("start {program}"))?;
+    Ok(util::Captured {
+        code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
+fn prepare_sdio_offline(
+    target: &Path,
+    log: &mut LogFile,
+    progress: &dyn Fn(f32, &str),
+) -> Result<()> {
+    let sdio_dir = target.join("SDIO");
+    fs::create_dir_all(&sdio_dir)?;
+    if find_sdio(&sdio_dir).is_none() {
+        progress(0.75, "Downloading SDIO");
+        download_sdio(log, &sdio_dir)?;
+    }
+    let Some(exe) = find_sdio(&sdio_dir) else {
+        log.line("Offline drivers: SDIO executable not found.");
+        return Ok(());
+    };
+    let script = std::env::temp_dir().join("reinstall-helper-sdio-prepare.txt");
+    fs::write(
+        &script,
+        "logging on\ncheckupdates\nget indexes\ninit\nselect missing better\nget driverpacks selected\nend\n",
+    )?;
+    progress(0.80, "SDIO: downloading this PC's driver packs");
+    log.line("Offline drivers: SDIO is downloading this PC's driver packs.");
+    let arg = format!("-script:{}", script.display());
+    let captured = run_in(&sdio_dir, &exe.to_string_lossy(), &[&arg])?;
+    let _ = fs::remove_file(&script);
+    log.line(captured.stdout.trim());
+    if !captured.stderr.trim().is_empty() {
+        log.line(captured.stderr.trim());
+    }
+    log.line(&format!("SDIO download-only exit {}", captured.code));
+    Ok(())
+}
+
+pub fn install_offline_sdio(target: &Path, log: &mut LogFile) -> Result<()> {
+    let Some(exe) = find_sdio(target) else {
+        return Ok(());
+    };
+    let Some(dir) = exe.parent() else {
+        return Ok(());
+    };
+    let script = std::env::temp_dir().join("reinstall-helper-sdio-install.txt");
+    fs::write(
+        &script,
+        "logging on\ninit\nselect missing better\ninstall\nend\n",
+    )?;
+    log.line("SDIO is installing the prepared driver packs offline.");
+    let arg = format!("-script:{}", script.display());
+    let captured = run_in(dir, &exe.to_string_lossy(), &[&arg])?;
+    let _ = fs::remove_file(&script);
+    log.line(captured.stdout.trim());
+    if !captured.stderr.trim().is_empty() {
+        log.line(captured.stderr.trim());
+    }
+    log.line(&format!("SDIO offline exit {}", captured.code));
+    Ok(())
+}
+
+fn prepare_nvidia(target: &Path, log: &mut LogFile, progress: &dyn Fn(f32, &str)) -> Result<()> {
+    let Some(name) = nvidia_gpu_name()? else {
+        return Ok(());
+    };
+    let Some((psid, pfid)) = lookup_gpu(&name)? else {
+        return Ok(());
+    };
+    let build = windows_build().unwrap_or(22000);
+    let url = format!(
+        "https://gfwsl.geforce.com/services_toolkit/services/com/nvidia/services/AjaxDriverService.php?func=DriverManualLookup&psid={psid}&pfid={pfid}&osID={}&languageCode=1033&beta=0&isWHQL=1&dltype=-1&dch=1&upCRD=0&qnf=0&sort1=0&numberOfResults=1",
+        nvidia_os_id(build)
+    );
+    let body = http_text(&url)?;
+    let info: NvResponse = serde_json::from_str(&body).context("parse NVIDIA driver lookup")?;
+    let Some(download_url) = info
+        .ids
+        .first()
+        .and_then(|item| item.download_info.as_ref())
+        .and_then(|download| download.download_url.as_deref())
+    else {
+        log.line("Offline drivers: NVIDIA lookup returned no download url.");
+        return Ok(());
+    };
+    progress(0.65, "Downloading NVIDIA driver");
+    log.line("Offline drivers: downloading the clean NVIDIA driver.");
+    let package = target.join("nvidia.exe");
+    util::download(download_url, &package)?;
+    progress(0.70, "Extracting NVIDIA driver");
+    let seven = ensure_7zr(target)?;
+    let extracted = target.join("nvidia");
+    let _ = fs::remove_dir_all(&extracted);
+    let captured = util::run(
+        &seven.to_string_lossy(),
+        &[
+            "x",
+            &package.to_string_lossy(),
+            &format!("-o{}", extracted.display()),
+            "-y",
+        ],
+    )?;
+    let _ = fs::remove_file(&seven);
+    let _ = fs::remove_file(&package);
+    if captured.code != 0 {
+        anyhow::bail!("7zr extract failed: {}", captured.stderr.trim());
+    }
+    strip_nvidia_tree(&extracted)?;
+    log.line("Offline drivers: clean NVIDIA driver prepared.");
+    Ok(())
+}
+
+fn prepare_lenovo(target: &Path, log: &mut LogFile, progress: &dyn Fn(f32, &str)) -> Result<()> {
+    let Some((manufacturer, model)) = computer()? else {
+        return Ok(());
+    };
+    if !manufacturer.to_ascii_lowercase().contains("lenovo") {
+        return Ok(());
+    }
+    let Some(machine) = machine_type(&model) else {
+        return Ok(());
+    };
+    let catalog = http_text("https://download.lenovo.com/cdrt/td/catalogv2.xml")?;
+    let Some(url) = newest_sccm_url(&catalog, &machine) else {
+        return Ok(());
+    };
+    progress(0.72, "Downloading Lenovo driver pack");
+    log.line("Offline drivers: downloading the Lenovo driver pack.");
+    let exe = target.join("lenovo_pack.exe");
+    util::download(&url, &exe)?;
+    let dir = target.join("lenovo");
+    fs::create_dir_all(&dir)?;
+    let args = format!(r#"/VERYSILENT /DIR="{}" /EXTRACT=YES"#, dir.display());
+    let _ = util::run(&exe.to_string_lossy(), &[&args]);
+    let _ = fs::remove_file(&exe);
+    log.line("Offline drivers: Lenovo driver pack prepared.");
+    Ok(())
 }
 
 fn ensure_7zr(work: &Path) -> Result<PathBuf> {
