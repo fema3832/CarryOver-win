@@ -858,10 +858,14 @@ impl HelperApp {
                     if ui.button("All").clicked() {
                         chosen = Some(PrivacyFlavor::All);
                     }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
                 });
+                ui.add_space(10.0);
+                if ui
+                    .add_sized(egui::vec2(140.0, 34.0), egui::Button::new("Cancel"))
+                    .clicked()
+                {
+                    close = true;
+                }
             });
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             close = true;

@@ -997,16 +997,22 @@ fn save_system(
 ) -> Result<Vec<String>> {
     let mut notes = Vec::new();
     if system.startup {
-        notes.extend(save_startup(
-            dir,
-            selection.and_then(|value| value.startup.as_ref()),
-        )?);
+        let startup = selection.and_then(|value| value.startup.as_ref());
+        let has_saved = dir.join("startup").join("run.json").is_file();
+        if startup.is_some() || !has_saved {
+            notes.extend(save_startup(dir, startup)?);
+        } else {
+            notes.push("Kept the saved startup selection.".to_string());
+        }
     }
     if system.scheduled_tasks {
-        notes.extend(save_tasks(
-            dir,
-            selection.and_then(|value| value.tasks.as_deref()),
-        )?);
+        let tasks = selection.and_then(|value| value.tasks.as_deref());
+        let has_saved = dir.join("tasks").join("index.json").is_file();
+        if tasks.is_some() || !has_saved {
+            notes.extend(save_tasks(dir, tasks)?);
+        } else {
+            notes.push("Kept the saved scheduled tasks.".to_string());
+        }
     }
     if system.taskbar {
         notes.extend(save_taskbar(dir)?);
@@ -1119,37 +1125,55 @@ fn is_windows_launch(command: &str) -> bool {
 fn save_tasks(dir: &Path, selection: Option<&[TaskEntry]>) -> Result<Vec<String>> {
     let tasks = dir.join("tasks");
     fs::create_dir_all(&tasks)?;
-    let source_root = util::env_path("SystemRoot")
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-        .join("System32")
-        .join("Tasks");
-    let discovered = discover_tasks();
     let chosen: Vec<TaskEntry> = match selection {
-        Some(selection) => discovered
-            .into_iter()
-            .filter(|task| {
-                selection
-                    .iter()
-                    .any(|item| item.name == task.name && item.path == task.path)
-            })
-            .collect(),
-        None => discovered,
+        Some(selection) => selection.to_vec(),
+        None => discover_tasks(),
     };
     let mut entries = Vec::new();
     for task in chosen {
-        let safe = format!("{}{}", task.path, task.name)
-            .replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
-        let file = format!("{safe}.xml");
-        if fs::copy(source_root.join(&task.file), tasks.join(&file)).is_err() {
+        if task.name.is_empty() {
             continue;
         }
+        let safe = format!("{}{}", task.path, task.name)
+            .replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
         entries.push(TaskEntry {
             name: task.name,
             path: task.path,
-            file,
+            file: format!("{safe}.xml"),
             command: task.command,
         });
     }
+    if entries.is_empty() {
+        return Ok(vec!["No scheduled tasks selected.".to_string()]);
+    }
+    let list_path = std::env::temp_dir().join("reinstall-helper-task-list.json");
+    fs::write(&list_path, serde_json::to_string(&entries)?)?;
+    let script_path = std::env::temp_dir().join("reinstall-helper-export-tasks.ps1");
+    fs::write(&script_path, EXPORT_TASKS_SCRIPT).context("write task export script")?;
+    let script = script_path.to_string_lossy().into_owned();
+    let out = tasks.to_string_lossy().into_owned();
+    let list = list_path.to_string_lossy().into_owned();
+    let captured = util::run(
+        "powershell",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            script.as_str(),
+            "-Out",
+            out.as_str(),
+            "-List",
+            list.as_str(),
+        ],
+    )?;
+    let _ = fs::remove_file(&script_path);
+    let _ = fs::remove_file(&list_path);
+    if captured.code != 0 {
+        anyhow::bail!("scheduled task export failed: {}", captured.stderr.trim());
+    }
+    let entries = read_task_index(&tasks.join("index.json"));
     let keep: std::collections::HashSet<&str> =
         entries.iter().map(|entry| entry.file.as_str()).collect();
     for item in fs::read_dir(&tasks)?.filter_map(Result::ok) {
@@ -1158,9 +1182,23 @@ fn save_tasks(dir: &Path, selection: Option<&[TaskEntry]>) -> Result<Vec<String>
             let _ = fs::remove_file(item.path());
         }
     }
-    fs::write(tasks.join("index.json"), serde_json::to_string_pretty(&entries)?)?;
     Ok(vec![format!("Saved {} scheduled tasks.", entries.len())])
 }
+
+const EXPORT_TASKS_SCRIPT: &str = r#"param([string]$Out,[string]$List)
+$ErrorActionPreference = 'SilentlyContinue'
+New-Item -ItemType Directory -Force -Path $Out | Out-Null
+$items = Get-Content -Raw -Path $List | ConvertFrom-Json
+$index = @()
+foreach ($t in $items) {
+  try {
+    $dest = Join-Path $Out $t.file
+    Export-ScheduledTask -TaskName $t.name -TaskPath $t.path | Set-Content -Encoding Unicode -Path $dest
+    $index += [pscustomobject]@{ name = $t.name; path = $t.path; file = $t.file; command = $t.command }
+  } catch {}
+}
+ConvertTo-Json -InputObject @($index) -Depth 4 | Set-Content -Encoding UTF8 (Join-Path $Out 'index.json')
+"#;
 
 fn read_task_index(path: &Path) -> Vec<TaskEntry> {
     let Ok(text) = fs::read_to_string(path) else {
@@ -1176,81 +1214,40 @@ fn read_task_index(path: &Path) -> Vec<TaskEntry> {
 }
 
 pub fn discover_tasks() -> Vec<TaskEntry> {
-    let root = util::env_path("SystemRoot")
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-        .join("System32")
-        .join("Tasks");
+    let Ok(captured) = util::run("schtasks", &["/query", "/fo", "csv", "/nh"]) else {
+        return Vec::new();
+    };
+    if captured.code != 0 {
+        return Vec::new();
+    }
     let mut tasks = Vec::new();
-    for entry in walkdir::WalkDir::new(&root)
-        .min_depth(1)
-        .follow_links(false)
-        .into_iter()
-        .filter_map(Result::ok)
-    {
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let relative = entry.path().strip_prefix(&root).unwrap_or(entry.path());
-        let mut parts: Vec<String> = relative
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy().into_owned())
-            .collect();
-        let Some(name) = parts.pop() else {
+    for line in captured.stdout.lines() {
+        let Some(rest) = line.trim().strip_prefix('"') else {
             continue;
         };
-        if parts
-            .first()
-            .is_some_and(|part| part.eq_ignore_ascii_case("Microsoft"))
-        {
+        let Some(end) = rest.find('"') else {
+            continue;
+        };
+        let full = rest[..end].trim();
+        if full.is_empty() || full.to_ascii_lowercase().starts_with("\\microsoft\\") {
             continue;
         }
-        let path = if parts.is_empty() {
-            "\\".to_string()
-        } else {
-            format!("\\{}\\", parts.join("\\"))
+        let trimmed = full.trim_start_matches('\\');
+        let (path, name) = match trimmed.rfind('\\') {
+            Some(pos) => (format!("\\{}\\", &trimmed[..pos]), trimmed[pos + 1..].to_string()),
+            None => ("\\".to_string(), trimmed.to_string()),
         };
+        if name.is_empty() {
+            continue;
+        }
         tasks.push(TaskEntry {
             name,
             path,
-            file: relative.to_string_lossy().replace('/', "\\"),
-            command: task_command(entry.path()),
+            file: String::new(),
+            command: String::new(),
         });
     }
     tasks
-}
-
-fn task_command(path: &Path) -> String {
-    let Ok(bytes) = fs::read(path) else {
-        return String::new();
-    };
-    let text = if bytes.starts_with(&[0xFF, 0xFE]) {
-        let units: Vec<u16> = bytes[2..]
-            .chunks(2)
-            .filter(|pair| pair.len() == 2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect();
-        String::from_utf16_lossy(&units)
-    } else if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        String::from_utf8_lossy(&bytes[3..]).into_owned()
-    } else {
-        String::from_utf8_lossy(&bytes).into_owned()
-    };
-    let command = task_tag(&text, "Command");
-    let arguments = task_tag(&text, "Arguments");
-    format!("{command} {arguments}").trim().to_string()
-}
-
-fn task_tag(text: &str, tag: &str) -> String {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let Some(start) = text.find(&open) else {
-        return String::new();
-    };
-    let rest = &text[start + open.len()..];
-    let Some(end) = rest.find(&close) else {
-        return String::new();
-    };
-    rest[..end].trim().to_string()
 }
 
 fn save_taskbar(dir: &Path) -> Result<Vec<String>> {
