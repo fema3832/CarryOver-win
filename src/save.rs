@@ -1355,7 +1355,6 @@ fn append_new_files(
             choice.restore,
             mode,
         )?;
-        util::remove_cache_dirs(&dir.join(&saved.rel_in_snapshot));
         stored.push(saved);
         notes.extend(warnings);
         progress(0.45, &format!("Copied {}", choice.label));
@@ -1393,7 +1392,6 @@ fn store_choices(
             choice.restore,
             mode,
         )?;
-        util::remove_cache_dirs(&dir.join(&saved.rel_in_snapshot));
         stored.push(saved);
         notes.extend(warnings);
         progress(0.4, &format!("Saved {}", choice.label));
@@ -1488,7 +1486,6 @@ fn store_app_files(
             (rel, SavedKind::File, outcome)
         };
         notes.extend(partial_notes(&app.name, &outcome));
-        util::remove_cache_dirs(&dir.join(&rel_in_snapshot));
         let installer = is_dir.then(|| find_installer(dir, &rel_dir)).flatten();
         let exe_path =
             app_exe_path(app).or_else(|| (!is_dir).then(|| source.to_string_lossy().into_owned()));

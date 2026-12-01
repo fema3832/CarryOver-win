@@ -73,8 +73,8 @@ fn standard_folders() -> Vec<FileChoice> {
             bytes: 0,
             source: path,
             restore_to: None,
-            checked: true,
-            restore: false,
+            checked: false,
+            restore: true,
             app: None,
         });
     }
@@ -452,11 +452,12 @@ impl HelperApp {
         let mut index = 0;
         while index < self.files.len() {
             let source = self.files[index].source.clone();
-            if self
+            let matched = self
                 .standard_folders
-                .iter()
-                .any(|standard| same_folder(&standard.source, &source))
-            {
+                .iter_mut()
+                .find(|standard| same_folder(&standard.source, &source));
+            if let Some(standard) = matched {
+                standard.checked = true;
                 self.files.remove(index);
             } else {
                 index += 1;
