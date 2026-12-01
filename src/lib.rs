@@ -6,7 +6,6 @@ mod model;
 mod restore;
 mod save;
 mod scan;
-mod theme;
 mod ui;
 mod util;
 

@@ -19,7 +19,6 @@ use crate::save::{
     SystemSelection,
 };
 use crate::scan;
-use crate::theme;
 
 enum Msg {
     Scan(Box<Result<ScanResult>>),
@@ -160,12 +159,58 @@ pub fn launch() -> Result<()> {
         "Reinstall Helper",
         options,
         Box::new(|cc| {
-            theme::setup_fonts(&cc.egui_ctx);
-            theme::apply_theme(&cc.egui_ctx, &theme::Pal::dark());
+            apply_dark_style(&cc.egui_ctx);
             Ok(Box::new(HelperApp::new()))
         }),
     )
     .map_err(|error| anyhow::anyhow!("{error}"))
+}
+
+fn apply_dark_style(ctx: &egui::Context) {
+    let panel = egui::Color32::from_rgb(30, 33, 40);
+    let window = egui::Color32::from_rgb(24, 26, 31);
+    let field = egui::Color32::from_rgb(17, 19, 23);
+    let surface = egui::Color32::from_rgb(42, 46, 56);
+    let surface_hi = egui::Color32::from_rgb(54, 60, 72);
+    let accent = egui::Color32::from_rgb(99, 102, 241);
+
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = panel;
+    visuals.window_fill = window;
+    visuals.extreme_bg_color = field;
+    visuals.faint_bg_color = surface;
+    visuals.hyperlink_color = egui::Color32::from_rgb(129, 140, 248);
+    visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(99, 102, 241, 110);
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
+    visuals.window_rounding = egui::Rounding::same(10.0);
+    visuals.menu_rounding = egui::Rounding::same(8.0);
+    let corner = egui::Rounding::same(6.0);
+    for widget in [
+        &mut visuals.widgets.noninteractive,
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.rounding = corner;
+    }
+    visuals.widgets.noninteractive.bg_fill = panel;
+    visuals.widgets.noninteractive.weak_bg_fill = panel;
+    visuals.widgets.inactive.bg_fill = surface;
+    visuals.widgets.inactive.weak_bg_fill = surface;
+    visuals.widgets.hovered.bg_fill = surface_hi;
+    visuals.widgets.hovered.weak_bg_fill = surface_hi;
+    visuals.widgets.active.bg_fill = accent;
+    visuals.widgets.active.weak_bg_fill = accent;
+    ctx.set_visuals(visuals);
+
+    let mut style = (*ctx.style()).clone();
+    style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.interact_size.y = 26.0;
+    style.spacing.window_margin = egui::Margin::same(10.0);
+    style.spacing.menu_margin = egui::Margin::same(8.0);
+    ctx.set_style(style);
 }
 
 struct HelperApp {
@@ -209,7 +254,6 @@ struct HelperApp {
     confirm: Option<ConfirmAction>,
     rx: Option<Receiver<Msg>>,
     icons: HashMap<String, Option<egui::TextureHandle>>,
-    pal: theme::Pal,
 }
 
 impl HelperApp {
@@ -275,7 +319,6 @@ impl HelperApp {
             confirm: None,
             rx: None,
             icons: HashMap::new(),
-            pal: theme::Pal::dark(),
         }
     }
 
@@ -1097,7 +1140,7 @@ impl eframe::App for HelperApp {
                     .inner_margin(egui::Margin::symmetric(10.0, 8.0)),
             )
             .show(ctx, |ui| {
-            ui.add_enabled_ui(self.busy.is_none(), |ui| {
+            ui.horizontal(|ui| {
                 hint(ui.label("Snapshot"), "Folder this PC is saved into.");
                 hint(
                     ui.add(egui::TextEdit::singleline(&mut self.snapshot_dir).desired_width(420.0)),
@@ -1110,7 +1153,7 @@ impl eframe::App for HelperApp {
                 }
                 ui.add_enabled_ui(self.busy.is_none(), |ui| {
                     if hint(
-                        theme::button(ui, &self.pal, "Scan", theme::Variant::Outline, true),
+                        ui.button("Scan"),
                         "Read programs and folders from this PC. Checks you already set stay on.",
                     )
                     .clicked()
@@ -1123,7 +1166,7 @@ impl eframe::App for HelperApp {
                         }
                     }
                     if hint(
-                        theme::button(ui, &self.pal, "Load", theme::Variant::Outline, true),
+                        ui.button("Load"),
                         "Open a snapshot and show the programs and folders it saved.",
                     )
                     .clicked()
@@ -1136,7 +1179,7 @@ impl eframe::App for HelperApp {
                         }
                     }
                     if hint(
-                        theme::button(ui, &self.pal, "Save", theme::Variant::Primary, true),
+                        ui.button("Save"),
                         "Write the checked programs and folders into the snapshot folder.",
                     )
                     .clicked()
@@ -1146,7 +1189,7 @@ impl eframe::App for HelperApp {
                     }
                 });
             });
-            ui.add_enabled_ui(self.busy.is_none(), |ui| {
+            ui.horizontal(|ui| {
                 hint(
                     ui.label("Filter"),
                     "Show programs whose name, package, or source contains this text.",
@@ -1174,13 +1217,7 @@ impl eframe::App for HelperApp {
                     self.confirm = Some(ConfirmAction::ClearShown);
                 }
                 if hint(
-                    theme::button(
-                        ui,
-                        &self.pal,
-                        "Clear programs",
-                        theme::Variant::Destructive,
-                        true,
-                    ),
+                    ui.button("Clear programs"),
                     "Remove matching programs from the list. An empty filter removes the whole list.",
                 )
                 .clicked()
@@ -1194,7 +1231,7 @@ impl eframe::App for HelperApp {
                     "Hide games"
                 };
                 if hint(
-                    theme::button(ui, &self.pal, hide_label, theme::Variant::Ghost, true),
+                    ui.button(hide_label),
                     "Hide or show game installs in the list. Nothing is removed.",
                 )
                 .clicked()
@@ -1203,13 +1240,7 @@ impl eframe::App for HelperApp {
                     self.toggle_games();
                 }
                 if hint(
-                    theme::button(
-                        ui,
-                        &self.pal,
-                        "Remove games",
-                        theme::Variant::Destructive,
-                        true,
-                    ),
+                    ui.button("Remove games"),
                     "Remove Steam, Epic, and other game installs from the list. Rockstar Games SDK stays.",
                 )
                 .clicked()
@@ -1336,14 +1367,9 @@ impl eframe::App for HelperApp {
             )
             .show(ctx, |ui| {
                 scroll(ui, false, |ui| {
-                    let pal = self.pal;
-                    theme::card(ui, &pal, 10.0, |ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     if self.busy.is_some() {
-                        ui.label(theme::muted(
-                            &self.pal,
-                            "Locked while a task is running. Progress and log are at the bottom.",
-                        ));
+                        ui.label("Locked while a task is running. Progress and log are at the bottom.");
                         return;
                     }
                     ui.horizontal_wrapped(|ui| {
@@ -1676,7 +1702,6 @@ impl eframe::App for HelperApp {
                         self.custom_scripts.remove(index);
                     }
                     }
-                    });
                 });
             });
 
