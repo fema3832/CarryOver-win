@@ -1623,22 +1623,17 @@ impl HelperApp {
         egui::Window::new("Working")
             .id(egui::Id::new("busy"))
             .order(egui::Order::Foreground)
-            .resizable(true)
-            .movable(true)
-            .constrain(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .movable(false)
+            .resizable(false)
             .collapsible(false)
-            .default_size(egui::vec2(560.0, 320.0))
-            .min_size(egui::vec2(360.0, 140.0))
-            .default_pos(egui::pos2(
-                screen.center().x - 280.0,
-                screen.center().y - 160.0,
-            ))
+            .fixed_size(egui::vec2(600.0, 380.0))
             .show(ctx, |ui| {
                 ui.label(text);
                 if !self.busy_log.is_empty() {
                     ui.separator();
                     egui::ScrollArea::both()
-                        .max_height(ui.available_height().max(80.0))
+                        .max_height(ui.available_height())
                         .auto_shrink([false, false])
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
