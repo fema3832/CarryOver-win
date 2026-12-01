@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 
@@ -1311,7 +1312,11 @@ fn refresh_stored_files(
         if !choice.source.exists() {
             anyhow::bail!("{} is missing: {}", choice.label, choice.source.display());
         }
-        progress(0.35, &format!("Updating {}", choice.label));
+        progress(
+            0.35,
+            &format!("Updating {} ({})", choice.label, format_bytes(choice.bytes)),
+        );
+        let started = Instant::now();
         let outcome = copy_tree_mode(
             &choice.source,
             &dir.join(&saved.rel_in_snapshot),
@@ -1322,7 +1327,15 @@ fn refresh_stored_files(
             notes.push(partial_note(&choice.label));
         }
         util::remove_cache_dirs(&dir.join(&saved.rel_in_snapshot));
-        progress(0.35, &format!("Updated {}", choice.label));
+        progress(
+            0.35,
+            &format!(
+                "Updated {} ({}) in {:.1}s",
+                choice.label,
+                format_bytes(choice.bytes),
+                started.elapsed().as_secs_f32()
+            ),
+        );
     }
     Ok(notes)
 }
@@ -1340,7 +1353,11 @@ fn append_new_files(
         if stored.iter().any(|saved| saved.resolve() == choice.source) {
             continue;
         }
-        progress(0.45, &format!("Copying {}", choice.label));
+        progress(
+            0.45,
+            &format!("Copying {} ({})", choice.label, format_bytes(choice.bytes)),
+        );
+        let started = Instant::now();
         let destination = choice
             .restore_to
             .clone()
@@ -1357,7 +1374,15 @@ fn append_new_files(
         )?;
         stored.push(saved);
         notes.extend(warnings);
-        progress(0.45, &format!("Copied {}", choice.label));
+        progress(
+            0.45,
+            &format!(
+                "Copied {} ({}) in {:.1}s",
+                choice.label,
+                format_bytes(choice.bytes),
+                started.elapsed().as_secs_f32()
+            ),
+        );
         index += 1;
     }
     Ok((stored, notes))
@@ -1377,7 +1402,11 @@ fn store_choices(
         .enumerate()
         .filter(|(_, choice)| choice.checked)
     {
-        progress(0.4, &format!("Copying {}", choice.label));
+        progress(
+            0.4,
+            &format!("Copying {} ({})", choice.label, format_bytes(choice.bytes)),
+        );
+        let started = Instant::now();
         let destination = choice
             .restore_to
             .clone()
@@ -1394,7 +1423,15 @@ fn store_choices(
         )?;
         stored.push(saved);
         notes.extend(warnings);
-        progress(0.4, &format!("Saved {}", choice.label));
+        progress(
+            0.4,
+            &format!(
+                "Copied {} ({}) in {:.1}s",
+                choice.label,
+                format_bytes(choice.bytes),
+                started.elapsed().as_secs_f32()
+            ),
+        );
     }
     Ok((stored, notes))
 }

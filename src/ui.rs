@@ -582,6 +582,10 @@ impl HelperApp {
             synchronize: self.synchronize,
         };
         self.log.push_str("Saving the checked items.\n");
+        self.log.push_str(&format!(
+            "Snapshot target: {}. External or network drives copy many small files slowly.\n",
+            self.snapshot_dir
+        ));
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         thread::spawn(move || {
