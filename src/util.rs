@@ -144,6 +144,28 @@ pub fn output_with_timeout(mut cmd: Command, timeout: std::time::Duration) -> Re
     })
 }
 
+fn ps_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+pub fn run_elevated(program: &Path, args: &[&str], dir: &Path) -> Result<Captured> {
+    let list = args
+        .iter()
+        .map(|arg| ps_quote(arg))
+        .collect::<Vec<_>>()
+        .join(",");
+    let script = format!(
+        "$ErrorActionPreference='Stop'; $p = Start-Process -FilePath {} -ArgumentList @({}) -WorkingDirectory {} -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
+        ps_quote(&program.to_string_lossy()),
+        list,
+        ps_quote(&dir.to_string_lossy()),
+    );
+    run(
+        "powershell",
+        &["-NoProfile", "-NonInteractive", "-Command", &script],
+    )
+}
+
 pub fn run(program: &str, args: &[&str]) -> Result<Captured> {
     let mut cmd = if has_cmd_extension(program) {
         let mut cmd = command("cmd");

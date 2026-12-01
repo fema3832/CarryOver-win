@@ -507,10 +507,14 @@ fn prepare_sdio_offline(
         &script,
         "logging on\ncheckupdates\nget indexes\ninit\nselect missing better\nget driverpacks selected\nend\n",
     )?;
-    progress(0.80, "SDIO: downloading this PC's driver packs");
-    log.line("Offline drivers: SDIO is downloading this PC's driver packs.");
+    progress(0.80, "SDIO: downloading this PC's driver packs (accept UAC)");
+    log.line("Offline drivers: SDIO is downloading this PC's driver packs. Accept the UAC prompt.");
     let arg = format!("-script:{}", script.display());
-    let captured = run_in(&sdio_dir, &exe.to_string_lossy(), &[&arg])?;
+    let captured = if util::is_admin() {
+        run_in(&sdio_dir, &exe.to_string_lossy(), &[&arg])?
+    } else {
+        util::run_elevated(&exe, &[&arg], &sdio_dir)?
+    };
     let _ = fs::remove_file(&script);
     log.line(captured.stdout.trim());
     if !captured.stderr.trim().is_empty() {

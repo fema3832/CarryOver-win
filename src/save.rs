@@ -612,7 +612,7 @@ fn stage_offline_drivers(dir: &Path, progress: &dyn Fn(f32, &str)) -> Vec<String
     let source = PathBuf::from(DRIVER_CACHE);
     if !source.is_dir() {
         return vec![
-            "Offline is machine-specific: no local driver cache found. Run the tool once on this PC or place this PC's drivers under snapshot\\drivers."
+            "No local driver cache found; offline restore will rely on the downloaded packs (NVIDIA/Lenovo/SDIO)."
                 .to_string(),
         ];
     }
@@ -1137,10 +1137,8 @@ fn save_tasks(dir: &Path, selection: Option<&[TaskEntry]>) -> Result<Vec<String>
     };
     let mut entries = Vec::new();
     for task in chosen {
-        let safe = format!("{}{}", task.path, task.name).replace(
-            |c: char| matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'),
-            "_",
-        );
+        let safe = format!("{}{}", task.path, task.name)
+            .replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
         let file = format!("{safe}.xml");
         if fs::copy(source_root.join(&task.file), tasks.join(&file)).is_err() {
             continue;
@@ -1227,7 +1225,8 @@ fn task_command(path: &Path) -> String {
     };
     let text = if bytes.starts_with(&[0xFF, 0xFE]) {
         let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
+            .chunks(2)
+            .filter(|pair| pair.len() == 2)
             .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
             .collect();
         String::from_utf16_lossy(&units)
