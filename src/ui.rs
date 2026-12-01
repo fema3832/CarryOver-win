@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use anyhow::Result;
@@ -69,7 +70,7 @@ fn standard_folders() -> Vec<FileChoice> {
         }
         out.push(FileChoice {
             label: label.to_string(),
-            bytes: crate::util::dir_size(&path),
+            bytes: 0,
             source: path,
             restore_to: None,
             checked: true,
@@ -200,6 +201,7 @@ struct HelperApp {
     apps: Vec<AppEntry>,
     files: Vec<FileChoice>,
     standard_folders: Vec<FileChoice>,
+    standard_sizes: Arc<Mutex<HashMap<PathBuf, u64>>>,
     extensions: Vec<ExtensionChoice>,
     bookmarks: Vec<FileChoice>,
     profiles: Vec<FileChoice>,
@@ -229,6 +231,23 @@ impl HelperApp {
         let default_dir = crate::util::user_dir("reinstall-snapshot")
             .map(|path| path.to_string_lossy().to_string())
             .unwrap_or_default();
+        let standard_folders = standard_folders();
+        let standard_sizes = Arc::new(Mutex::new(HashMap::new()));
+        {
+            let sizes = Arc::clone(&standard_sizes);
+            let paths: Vec<PathBuf> = standard_folders
+                .iter()
+                .map(|choice| choice.source.clone())
+                .collect();
+            thread::spawn(move || {
+                for path in paths {
+                    let bytes = crate::util::dir_size(&path);
+                    if let Ok(mut map) = sizes.lock() {
+                        map.insert(path, bytes);
+                    }
+                }
+            });
+        }
         Self {
             snapshot_dir: default_dir,
             filter: String::new(),
@@ -243,7 +262,8 @@ impl HelperApp {
             drivers: DriverMode::default(),
             apps: Vec::new(),
             files: Vec::new(),
-            standard_folders: standard_folders(),
+            standard_folders,
+            standard_sizes,
             extensions: Vec::new(),
             bookmarks: Vec::new(),
             profiles: Vec::new(),
@@ -1395,11 +1415,17 @@ impl eframe::App for HelperApp {
                     });
                     let mut remove_standard = None;
                     for (index, choice) in self.standard_folders.iter_mut().enumerate() {
+                        let bytes = self
+                            .standard_sizes
+                            .lock()
+                            .ok()
+                            .and_then(|map| map.get(&choice.source).copied())
+                            .unwrap_or(0);
                         ui.horizontal(|ui| {
                             hint(
                                 ui.checkbox(
                                     &mut choice.restore,
-                                    format!("{} ({})", choice.label, format_bytes(choice.bytes)),
+                                    format!("{} ({})", choice.label, format_bytes(bytes)),
                                 ),
                                 "Checked: copied back on restore. Unchecked: saved only.",
                             );
