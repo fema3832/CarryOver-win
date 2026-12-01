@@ -1618,16 +1618,14 @@ impl HelperApp {
             .order(egui::Order::Middle)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(160));
+                let _ = ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
             });
         egui::Window::new("Working")
             .id(egui::Id::new("busy"))
             .order(egui::Order::Foreground)
             .resizable(true)
             .movable(true)
+            .constrain(false)
             .collapsible(false)
             .default_size(egui::vec2(560.0, 320.0))
             .min_size(egui::vec2(360.0, 140.0))
