@@ -1613,31 +1613,44 @@ impl HelperApp {
         let Some(text) = &self.busy else {
             return;
         };
-        egui::Area::new(egui::Id::new("busy"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("busy_backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
             .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_min_width(440.0);
-                    ui.set_max_width(640.0);
-                    ui.label(text);
-                    if !self.busy_log.is_empty() {
-                        egui::CollapsingHeader::new("Details").show(ui, |ui| {
-                            ui.set_min_width(420.0);
-                            egui::ScrollArea::both()
-                                .max_height(300.0)
-                                .auto_shrink([false, false])
-                                .stick_to_bottom(true)
-                                .show(ui, |ui| {
-                                    ui.style_mut().wrap_mode =
-                                        Some(egui::TextWrapMode::Extend);
-                                    for line in &self.busy_log {
-                                        ui.monospace(line);
-                                    }
-                                });
+                let (rect, _) =
+                    ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
+                ui.painter()
+                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(160));
+            });
+        egui::Window::new("Working")
+            .id(egui::Id::new("busy"))
+            .order(egui::Order::Foreground)
+            .resizable(true)
+            .movable(true)
+            .collapsible(false)
+            .default_size(egui::vec2(560.0, 320.0))
+            .min_size(egui::vec2(360.0, 140.0))
+            .default_pos(egui::pos2(
+                screen.center().x - 280.0,
+                screen.center().y - 160.0,
+            ))
+            .show(ctx, |ui| {
+                ui.label(text);
+                if !self.busy_log.is_empty() {
+                    ui.separator();
+                    egui::ScrollArea::both()
+                        .max_height(ui.available_height().max(80.0))
+                        .auto_shrink([false, false])
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            ui.style_mut().wrap_mode =
+                                Some(egui::TextWrapMode::Extend);
+                            for line in &self.busy_log {
+                                ui.monospace(line);
+                            }
                         });
-                    }
-                });
+                }
             });
     }
 }
