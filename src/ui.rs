@@ -81,12 +81,21 @@ fn standard_folders() -> Vec<FileChoice> {
     out
 }
 
-fn all_files(config: &[FileChoice], standard: &[FileChoice]) -> Vec<FileChoice> {
-    let mut out: Vec<FileChoice> = config.iter().chain(standard).cloned().collect();
-    for choice in &mut out {
-        choice.checked = true;
-    }
-    out
+fn selected_files(
+    config: &[FileChoice],
+    standard: &[FileChoice],
+    restore: bool,
+) -> Vec<FileChoice> {
+    config
+        .iter()
+        .chain(standard)
+        .filter(|choice| choice.checked)
+        .cloned()
+        .map(|mut choice| {
+            choice.restore = restore;
+            choice
+        })
+        .collect()
 }
 
 fn same_folder(left: &Path, right: &Path) -> bool {
@@ -105,6 +114,14 @@ fn same_folder(left: &Path, right: &Path) -> bool {
 enum ConfigView {
     Startup,
     Tasks,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    Files,
+    System,
+    Privacy,
+    Drivers,
 }
 
 impl ConfirmAction {
@@ -214,8 +231,10 @@ struct HelperApp {
     startup_config: Option<StartupConfig>,
     tasks_config: Option<TasksConfig>,
     tasks_loading: bool,
-    busy_log: Vec<String>,
     config_view: Option<ConfigView>,
+    settings_tab: SettingsTab,
+    restore_files: bool,
+    show_log: bool,
     rewrite_files: bool,
     synchronize: bool,
     log: String,
@@ -276,8 +295,10 @@ impl HelperApp {
             startup_config: None,
             tasks_config: None,
             tasks_loading: false,
-            busy_log: Vec::new(),
             config_view: None,
+            settings_tab: SettingsTab::Files,
+            restore_files: true,
+            show_log: true,
             rewrite_files: false,
             synchronize: false,
             log: "Scan this PC, check what should survive the reinstall, then Save.\n".to_string(),
@@ -368,14 +389,8 @@ impl HelperApp {
             }
             Ok(Msg::Progress(value, text)) => {
                 self.progress = value.clamp(0.0, 1.0);
-                if self.busy_log.last() != Some(&text) {
-                    self.busy_log.push(text.clone());
-                    if self.busy_log.len() > 500 {
-                        self.busy_log.remove(0);
-                    }
-                    self.log.push_str(&text);
-                    self.log.push('\n');
-                }
+                self.log.push_str(&text);
+                self.log.push('\n');
                 self.busy = Some(text);
                 self.rx = Some(rx);
             }
@@ -433,16 +448,15 @@ impl HelperApp {
         self.apps = loaded.apps;
         self.files = loaded.files;
         self.standard_folders = standard_folders();
+        self.restore_files = true;
         let mut index = 0;
         while index < self.files.len() {
-            let restore = self.files[index].restore;
             let source = self.files[index].source.clone();
-            if let Some(standard) = self
+            if self
                 .standard_folders
-                .iter_mut()
-                .find(|standard| same_folder(&standard.source, &source))
+                .iter()
+                .any(|standard| same_folder(&standard.source, &source))
             {
-                standard.restore = restore;
                 self.files.remove(index);
             } else {
                 index += 1;
@@ -554,7 +568,7 @@ impl HelperApp {
             scripts: self.custom_scripts.clone(),
             system_selection,
             apps: self.apps.clone(),
-            files: all_files(&self.files, &self.standard_folders),
+            files: selected_files(&self.files, &self.standard_folders, self.restore_files),
             extensions: self.extensions.clone(),
             look: self.look.clone(),
             look_checked: self.look_checked,
@@ -567,7 +581,6 @@ impl HelperApp {
             synchronize: self.synchronize,
         };
         self.log.push_str("Saving the checked items.\n");
-        self.busy_log.clear();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         thread::spawn(move || {
@@ -1176,18 +1189,20 @@ impl eframe::App for HelperApp {
             });
         });
 
-        egui::TopBottomPanel::bottom("log")
-            .resizable(true)
-            .default_height(180.0)
-            .frame(
-                egui::Frame::side_top_panel(&ctx.style())
-                    .inner_margin(egui::Margin::symmetric(10.0, 6.0)),
-            )
-            .show(ctx, |ui| {
-                scroll(ui, true, |ui| {
-                    ui.monospace(&self.log);
+        if self.show_log {
+            egui::TopBottomPanel::bottom("log")
+                .resizable(true)
+                .default_height(180.0)
+                .frame(
+                    egui::Frame::side_top_panel(&ctx.style())
+                        .inner_margin(egui::Margin::symmetric(10.0, 6.0)),
+                )
+                .show(ctx, |ui| {
+                    scroll(ui, true, |ui| {
+                        ui.monospace(&self.log);
+                    });
                 });
-            });
+        }
 
         egui::TopBottomPanel::bottom("status")
             .frame(
@@ -1212,6 +1227,14 @@ impl eframe::App for HelperApp {
                         self.files.len()
                     ));
                 }
+                ui.separator();
+                let toggle = if self.show_log { "Hide log" } else { "Show log" };
+                if ui.button(toggle).clicked() {
+                    self.show_log = !self.show_log;
+                }
+                if self.busy.is_some() {
+                    ui.label("Running… the Save/Scan buttons are disabled until it finishes.");
+                }
             });
         });
 
@@ -1225,7 +1248,26 @@ impl eframe::App for HelperApp {
             .show(ctx, |ui| {
                 scroll(ui, false, |ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.heading("Files and settings");
+                    if self.busy.is_some() {
+                        ui.label("Locked while a task is running. Progress and log are at the bottom.");
+                        return;
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut self.settings_tab, SettingsTab::Files, "Files");
+                        ui.selectable_value(&mut self.settings_tab, SettingsTab::System, "System");
+                        ui.selectable_value(
+                            &mut self.settings_tab,
+                            SettingsTab::Privacy,
+                            "Privacy",
+                        );
+                        ui.selectable_value(
+                            &mut self.settings_tab,
+                            SettingsTab::Drivers,
+                            "Drivers",
+                        );
+                    });
+                    ui.separator();
+                    if self.settings_tab == SettingsTab::System {
                     hint(
                         ui.checkbox(
                             &mut self.look_checked,
@@ -1277,26 +1319,20 @@ impl eframe::App for HelperApp {
                         ui.checkbox(&mut self.system.taskbar, "Taskbar pins"),
                         "Save pinned taskbar shortcuts and the taskband layout (best effort).",
                     );
-                    ui.separator();
+                    }
+                    if self.settings_tab == SettingsTab::Files {
                     hint(
                         ui.label("Folders and app configs"),
-                        "Every folder listed here is saved into the snapshot. The checkbox restores it on the new Windows; unchecked means it is saved but not copied back.",
+                        "Checked folders are saved into the snapshot. The switch below decides whether they are also copied back on restore.",
+                    );
+                    hint(
+                        ui.checkbox(
+                            &mut self.restore_files,
+                            "Copy saved folders back on restore",
+                        ),
+                        "On: restore copies the saved folders. Off: they are saved only.",
                     );
                     ui.horizontal(|ui| {
-                        if hint(ui.button("Restore all"), "Restore every folder in this list.")
-                            .clicked()
-                        {
-                            for choice in &mut self.files {
-                                choice.restore = true;
-                            }
-                        }
-                        if hint(ui.button("Restore none"), "Save every folder but restore none.")
-                            .clicked()
-                        {
-                            for choice in &mut self.files {
-                                choice.restore = false;
-                            }
-                        }
                         if hint(
                             ui.button("Delete configs of unchecked apps"),
                             "Remove discovered app config folders whose app is not checked in the list on the left.",
@@ -1326,10 +1362,10 @@ impl eframe::App for HelperApp {
                         ui.horizontal(|ui| {
                             hint(
                                 ui.checkbox(
-                                    &mut choice.restore,
+                                    &mut choice.checked,
                                     format!("{label} ({})", format_bytes(choice.bytes)),
                                 ),
-                                "Checked: copied back on restore. Unchecked: saved only.",
+                                "Include this folder in the snapshot.",
                             );
                             if remove_button(ui) {
                                 remove_file = Some(index);
@@ -1347,7 +1383,7 @@ impl eframe::App for HelperApp {
                     for set in &mut self.extensions {
                         hint(
                             ui.checkbox(&mut set.checked, &set.label),
-                            "Install these extensions again on the new Windows.",
+                            "Checked sets are saved and installed on restore.",
                         );
                     }
                     ui.separator();
@@ -1363,7 +1399,7 @@ impl eframe::App for HelperApp {
                                 &mut choice.checked,
                                 &choice.label,
                                 choice.bytes,
-                                "Save this bookmark and extension list.",
+                                "Include this bookmark and extension list.",
                             );
                             if remove_button(ui) {
                                 remove_bookmark = Some(index);
@@ -1386,7 +1422,7 @@ impl eframe::App for HelperApp {
                                 &mut choice.checked,
                                 &choice.label,
                                 choice.bytes,
-                                "Save this whole browser profile.",
+                                "Include this whole browser profile.",
                             );
                             if remove_button(ui) {
                                 remove_profile = Some(index);
@@ -1398,25 +1434,9 @@ impl eframe::App for HelperApp {
                     }
                     ui.separator();
                     hint(
-                        ui.label("Add folders to save:"),
-                        "These standard folders are always saved. Check one to also restore it; use × to skip saving it. Add any other folder below.",
+                        ui.label("Standard folders"),
+                        "Checked folders are saved into the snapshot. Use × to drop one. The switch above controls restore.",
                     );
-                    ui.horizontal(|ui| {
-                        if hint(ui.button("Restore all"), "Restore every standard folder.")
-                            .clicked()
-                        {
-                            for choice in &mut self.standard_folders {
-                                choice.restore = true;
-                            }
-                        }
-                        if hint(ui.button("Restore none"), "Save them but restore none.")
-                            .clicked()
-                        {
-                            for choice in &mut self.standard_folders {
-                                choice.restore = false;
-                            }
-                        }
-                    });
                     let mut remove_standard = None;
                     for (index, choice) in self.standard_folders.iter_mut().enumerate() {
                         let bytes = self
@@ -1428,10 +1448,10 @@ impl eframe::App for HelperApp {
                         ui.horizontal(|ui| {
                             hint(
                                 ui.checkbox(
-                                    &mut choice.restore,
+                                    &mut choice.checked,
                                     format!("{} ({})", choice.label, format_bytes(bytes)),
                                 ),
-                                "Checked: copied back on restore. Unchecked: saved only.",
+                                "Include this folder in the snapshot.",
                             );
                             if remove_button(ui) {
                                 remove_standard = Some(index);
@@ -1464,6 +1484,8 @@ impl eframe::App for HelperApp {
                             self.add_folder_path(path);
                         }
                     });
+                    }
+                    if self.settings_tab == SettingsTab::Privacy {
                     ui.separator();
                     hint(
                         ui.label("Privacy script (privacy.sexy)"),
@@ -1504,6 +1526,9 @@ impl eframe::App for HelperApp {
                             self.show_curated = true;
                         }
                     });
+                    }
+                    if self.settings_tab == SettingsTab::Drivers {
+                    ui.separator();
                     hint(
                         ui.label("Drivers"),
                         "Online: at restore, download only the drivers this PC needs (needs internet). Offline: use this PC's own drivers copied into the snapshot; no internet, but it will not cover a different PC.",
@@ -1521,6 +1546,8 @@ impl eframe::App for HelperApp {
                     if self.drivers == DriverMode::Offline {
                         ui.label("Offline = this PC only: the Save downloads this PC's clean drivers (NVIDIA/Lenovo/SDIO packs) and copies the local driver cache into the snapshot.");
                     }
+                    }
+                    if self.settings_tab == SettingsTab::System {
                     ui.separator();
                     hint(
                         ui.label("Custom scripts"),
@@ -1554,6 +1581,7 @@ impl eframe::App for HelperApp {
                     if let Some(index) = remove_script {
                         self.custom_scripts.remove(index);
                     }
+                    }
                 });
             });
 
@@ -1562,6 +1590,10 @@ impl eframe::App for HelperApp {
                 ui.heading("Programs"),
                 "Checked programs are written into the snapshot and installed on restore.",
             );
+            if self.busy.is_some() {
+                ui.label("Locked while a task is running. Progress and log are at the bottom.");
+                return;
+            }
             let filter = self.filter.clone();
             let hide_games = self.hide_games;
             let shown: Vec<usize> = self
@@ -1613,8 +1645,11 @@ impl eframe::App for HelperApp {
                             let width = ui.available_width();
                             ui.set_min_width(width);
                             ui.horizontal(|ui| {
-                                ui.checkbox(&mut self.apps[index].checked, "")
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                hint(
+                                    ui.checkbox(&mut self.apps[index].checked, "")
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand),
+                                    "Include this program in the snapshot.",
+                                );
                                 if let Some(texture) = &texture {
                                     ui.add(
                                         egui::Image::new(texture)
@@ -1627,7 +1662,6 @@ impl eframe::App for HelperApp {
                 }
             });
         });
-        self.overlay(ctx);
         self.confirm_dialog(ctx);
         self.system_config_dialog(ctx);
         self.revert_dialog(ctx);
@@ -1635,46 +1669,6 @@ impl eframe::App for HelperApp {
         if self.busy.is_some() || self.tasks_loading {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
-    }
-}
-
-impl HelperApp {
-    fn overlay(&self, ctx: &egui::Context) {
-        let Some(text) = &self.busy else {
-            return;
-        };
-        let screen = ctx.screen_rect();
-        egui::Area::new(egui::Id::new("busy_backdrop"))
-            .order(egui::Order::Middle)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let _ = ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
-            });
-        egui::Window::new("Working")
-            .id(egui::Id::new("busy"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .movable(false)
-            .resizable(false)
-            .collapsible(false)
-            .fixed_size(egui::vec2(600.0, 380.0))
-            .show(ctx, |ui| {
-                ui.label(text);
-                if !self.busy_log.is_empty() {
-                    ui.separator();
-                    egui::ScrollArea::both()
-                        .max_height(ui.available_height())
-                        .auto_shrink([false, false])
-                        .stick_to_bottom(true)
-                        .show(ui, |ui| {
-                            ui.style_mut().wrap_mode =
-                                Some(egui::TextWrapMode::Extend);
-                            for line in &self.busy_log {
-                                ui.monospace(line);
-                            }
-                        });
-                }
-            });
     }
 }
 
