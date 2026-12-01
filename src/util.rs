@@ -190,7 +190,7 @@ pub fn run_elevated(program: &Path, args: &[&str], dir: &Path) -> Result<Capture
         .collect::<Vec<_>>()
         .join(",");
     let script = format!(
-        "$ErrorActionPreference='Stop'; $p = Start-Process -FilePath {} -ArgumentList @({}) -WorkingDirectory {} -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
+        "$ErrorActionPreference='Stop'; $p = Start-Process -FilePath {} -ArgumentList @({}) -WorkingDirectory {} -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode",
         ps_quote(&program.to_string_lossy()),
         list,
         ps_quote(&dir.to_string_lossy()),

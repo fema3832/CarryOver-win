@@ -511,7 +511,7 @@ fn prepare_sdio_offline(
     let script = std::env::temp_dir().join("reinstall-helper-sdio-prepare.txt");
     fs::write(
         &script,
-        "logging on\nactivetorrent 1\ncheckupdates\nget indexes\ninit\nselect missing better\ncheckupdates\nget driverpacks selected\nend\n",
+        "verbose 384\nlogging on\nenableinstall off\nactivetorrent 1\ncheckupdates\nget indexes\ninit\nselect missing better\nget driverpacks selected\nend\n",
     )?;
     progress(0.80, "SDIO: downloading this PC's driver packs (accept UAC)");
     log.line("Offline drivers: SDIO is downloading this PC's driver packs. Accept the UAC prompt.");
@@ -522,7 +522,6 @@ fn prepare_sdio_offline(
     let args = [
         arg.as_str(),
         "-nogui",
-        "-autoclose",
         drp_arg.as_str(),
         idx_arg.as_str(),
         log_arg.as_str(),
@@ -573,7 +572,11 @@ pub fn install_offline_sdio(target: &Path, log: &mut LogFile) -> Result<()> {
     )?;
     log.line("SDIO is installing the prepared driver packs offline.");
     let arg = format!("-script:{}", script.display());
-    let captured = run_in(dir, &exe.to_string_lossy(), &[arg.as_str(), "-autoclose"])?;
+    let captured = run_in(
+        dir,
+        &exe.to_string_lossy(),
+        &[arg.as_str(), "-nogui", "-autoclose"],
+    )?;
     let _ = fs::remove_file(&script);
     log.line(captured.stdout.trim());
     if !captured.stderr.trim().is_empty() {

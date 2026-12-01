@@ -88,6 +88,48 @@ pub fn restore(snapshot: &Path, folders_chosen: bool) -> Result<()> {
     Ok(())
 }
 
+pub fn restore_step(snapshot: &Path, step: &str) -> Result<()> {
+    let snapshot = snapshot
+        .canonicalize()
+        .unwrap_or_else(|_| snapshot.to_path_buf());
+    let mut log = LogFile::create(&snapshot.join(format!("step-{step}.log")))?;
+    log.line(&format!("Step {step} started."));
+    let manifest = read_manifest(&snapshot)?;
+    let mut reboot = Vec::new();
+    match step {
+        "apps" => restore_app_files(&snapshot, &manifest.apps, manifest.shortcuts, &mut log)?,
+        "files" => restore_paths(&snapshot, &manifest.files, &mut log)?,
+        "bookmarks" => restore_paths(&snapshot, &manifest.bookmarks, &mut log)?,
+        "profiles" => restore_paths(&snapshot, &manifest.browser_profiles, &mut log)?,
+        "extensions" => install_extensions(&manifest, &mut log)?,
+        "settings" => apply_look(&snapshot, manifest.look.as_ref(), &mut log)?,
+        "tweaks" => apply_tweaks(&manifest.tweaks, &mut log)?,
+        "scripts" => run_scripts(&snapshot, &mut log)?,
+        "system" => restore_system(&snapshot, &manifest.system, &mut log)?,
+        "packages" => {
+            ensure_chocolatey(&manifest, &mut log)?;
+            ensure_winget(&manifest, &mut log)?;
+            install_packages(&manifest, &mut log, &mut reboot)?;
+            log_reboot_summary(&reboot, &mut log)?;
+        }
+        "drivers" => {
+            if manifest.drivers == DriverMode::Offline {
+                install_offline_drivers(&snapshot, &mut log)?;
+            } else {
+                drivers::install(&mut log)?;
+            }
+        }
+        "privacy" => {
+            ensure_privacy_script(&snapshot, &manifest, &mut log)?;
+            run_privacy(&snapshot, &mut log)?;
+        }
+        "defender" => set_defender_exclusion(&snapshot, &mut log)?,
+        other => anyhow::bail!("unknown step: {other}"),
+    }
+    log.line("Step finished.");
+    Ok(())
+}
+
 fn step(log: &mut LogFile, name: &str, action: impl FnOnce(&mut LogFile) -> Result<()>) {
     log.line(&format!("-- {name}"));
     if let Err(error) = action(log) {

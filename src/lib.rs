@@ -30,6 +30,9 @@ enum Cmd {
     Restore {
         #[arg(long)]
         snapshot: PathBuf,
+        /// Run only one restore step (apps, files, system, drivers, packages, privacy, extensions, bookmarks, profiles, settings, tweaks, scripts).
+        #[arg(long)]
+        step: Option<String>,
         /// Set on the elevated relaunch so the folder list is not asked twice.
         #[arg(long, hide = true)]
         folders_chosen: bool,
@@ -41,8 +44,12 @@ pub fn run() -> Result<()> {
     match cli.command {
         Some(Cmd::Restore {
             snapshot,
+            step,
             folders_chosen,
-        }) => restore::restore(&snapshot, folders_chosen),
+        }) => match step {
+            Some(step) => restore::restore_step(&snapshot, &step),
+            None => restore::restore(&snapshot, folders_chosen),
+        },
         None => ui::launch(),
     }
 }

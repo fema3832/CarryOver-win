@@ -360,6 +360,234 @@ pub fn save(request: &SaveRequest, progress: &dyn Fn(f32, &str)) -> Result<SaveO
     })
 }
 
+#[derive(Clone, Copy)]
+pub enum SaveStep {
+    Apps,
+    Files,
+    System,
+    Privacy,
+    Drivers,
+}
+
+impl SaveStep {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Apps => "apps",
+            Self::Files => "files/configs",
+            Self::System => "system",
+            Self::Privacy => "privacy/debloat",
+            Self::Drivers => "offline drivers",
+        }
+    }
+}
+
+fn empty_manifest() -> Manifest {
+    Manifest {
+        version: MANIFEST_VERSION,
+        apps: Vec::new(),
+        files: Vec::new(),
+        extensions: Vec::new(),
+        look: None,
+        bookmarks: Vec::new(),
+        browser_profiles: Vec::new(),
+        extension_notes: Vec::new(),
+        shortcuts: false,
+        tweaks: TweakSelection::default(),
+        system: SystemChoice::default(),
+        privacy: PrivacyFlavor::default(),
+        privacy_revert: false,
+        debloat: DebloatChoice::default(),
+        drivers: DriverMode::default(),
+    }
+}
+
+pub fn run_step(
+    request: &SaveRequest,
+    step: SaveStep,
+    progress: &dyn Fn(f32, &str),
+) -> Result<Vec<String>> {
+    let dir = &request.dir;
+    if dir.as_os_str().is_empty() {
+        anyhow::bail!("choose a snapshot folder");
+    }
+    fs::create_dir_all(dir)?;
+    let mut manifest = existing_manifest(dir)?.unwrap_or_else(empty_manifest);
+    let mode = if request.synchronize {
+        CopyMode::Synchronize
+    } else {
+        CopyMode::Update
+    };
+    let mut notes = Vec::new();
+    match step {
+        SaveStep::Apps => {
+            let mut apps: Vec<AppEntry> = request
+                .apps
+                .iter()
+                .filter(|app| app.checked)
+                .cloned()
+                .collect();
+            let launch = system_launch_exes(&request.system, request.system_selection.as_ref());
+            add_launch_apps(&mut apps, &launch);
+            notes.extend(store_app_files(dir, &mut apps, mode, progress)?);
+            manifest.apps = apps;
+            manifest.shortcuts = request.shortcuts;
+        }
+        SaveStep::Files => {
+            if manifest.files.is_empty() {
+                let (files, warnings) =
+                    store_choices(dir, "file", &request.files, mode, progress, 0.0, 1.0)?;
+                notes.extend(warnings);
+                manifest.files = files;
+            } else {
+                notes.extend(refresh_stored_files(
+                    dir,
+                    &manifest.files,
+                    &request.files,
+                    mode,
+                    progress,
+                    0.0,
+                    1.0,
+                )?);
+                let (mut files, warnings) = append_new_files(
+                    dir,
+                    manifest.files.clone(),
+                    &request.files,
+                    mode,
+                    progress,
+                    0.0,
+                    1.0,
+                )?;
+                notes.extend(warnings);
+                sync_restore_flags(&mut files, &request.files);
+                manifest.files = files;
+            }
+            if manifest.bookmarks.is_empty() {
+                let (bookmarks, warnings) =
+                    store_choices(dir, "bookmark", &request.bookmarks, mode, progress, 0.0, 1.0)?;
+                notes.extend(warnings);
+                manifest.bookmarks = bookmarks;
+            } else {
+                notes.extend(refresh_stored_files(
+                    dir,
+                    &manifest.bookmarks,
+                    &request.bookmarks,
+                    mode,
+                    progress,
+                    0.0,
+                    1.0,
+                )?);
+                let (mut bookmarks, warnings) = append_new_files(
+                    dir,
+                    manifest.bookmarks.clone(),
+                    &request.bookmarks,
+                    mode,
+                    progress,
+                    0.0,
+                    1.0,
+                )?;
+                notes.extend(warnings);
+                sync_restore_flags(&mut bookmarks, &request.bookmarks);
+                manifest.bookmarks = bookmarks;
+            }
+            if manifest.browser_profiles.is_empty() {
+                let (profiles, warnings) =
+                    store_choices(dir, "profile", &request.profiles, mode, progress, 0.0, 1.0)?;
+                notes.extend(warnings);
+                manifest.browser_profiles = profiles;
+            } else {
+                notes.extend(refresh_stored_files(
+                    dir,
+                    &manifest.browser_profiles,
+                    &request.profiles,
+                    mode,
+                    progress,
+                    0.0,
+                    1.0,
+                )?);
+                let (mut profiles, warnings) = append_new_files(
+                    dir,
+                    manifest.browser_profiles.clone(),
+                    &request.profiles,
+                    mode,
+                    progress,
+                    0.0,
+                    1.0,
+                )?;
+                notes.extend(warnings);
+                sync_restore_flags(&mut profiles, &request.profiles);
+                manifest.browser_profiles = profiles;
+            }
+            manifest.extensions = request
+                .extensions
+                .iter()
+                .filter(|set| set.checked)
+                .map(|set| ExtensionSet {
+                    editor: set.editor.clone(),
+                    specs: set.specs.clone(),
+                })
+                .collect();
+            if request.look_checked {
+                let (look, warnings) = store_look(dir, &request.look)?;
+                notes.extend(warnings);
+                manifest.look = Some(look);
+            }
+        }
+        SaveStep::System => {
+            notes.extend(save_system(
+                dir,
+                &request.system,
+                request.system_selection.as_ref(),
+            )?);
+            manifest.system = request.system;
+            manifest.tweaks = request.tweaks;
+        }
+        SaveStep::Privacy => {
+            if request.privacy != PrivacyFlavor::None {
+                write_privacy_script(dir, request.privacy, request.privacy_revert)?;
+                notes.push("Wrote the embedded privacy.sexy script.".to_string());
+            }
+            notes.extend(write_debloat(
+                dir,
+                request.debloat,
+                &request.tweaks,
+                request.debloat_remove_apps,
+                progress,
+            )?);
+            manifest.privacy = request.privacy;
+            manifest.privacy_revert = request.privacy_revert;
+            manifest.debloat = request.debloat;
+            manifest.tweaks = request.tweaks;
+        }
+        SaveStep::Drivers => {
+            notes.extend(stage_offline_drivers(dir, progress));
+            if request.drivers == DriverMode::Offline {
+                match util::LogFile::create(&dir.join("driver-prep.log")) {
+                    Ok(mut driver_log) => {
+                        match crate::drivers::prepare_offline(
+                            &dir.join("drivers"),
+                            &mut driver_log,
+                            progress,
+                        ) {
+                            Ok(()) => notes.push("Offline drivers prepared for this PC.".to_string()),
+                            Err(error) => {
+                                notes.push(format!("Offline driver download failed: {error:#}"));
+                            }
+                        }
+                    }
+                    Err(error) => notes.push(format!("Could not write driver prep log: {error:#}")),
+                }
+            }
+            manifest.drivers = request.drivers;
+        }
+    }
+    manifest.version = MANIFEST_VERSION;
+    fs::write(
+        dir.join("manifest.json"),
+        serde_json::to_string_pretty(&manifest)?,
+    )?;
+    Ok(notes)
+}
+
 fn write_oosu_launcher(dir: &Path) -> Result<Option<String>> {
     let tools = dir.join("tools");
     if !tools.is_dir() {

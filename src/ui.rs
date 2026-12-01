@@ -24,6 +24,7 @@ enum Msg {
     Scan(Box<Result<ScanResult>>),
     Load(Box<Result<LoadedSnapshot>>),
     Save(Result<SaveOutcome>),
+    Step(Result<Vec<String>>),
     Progress(f32, String),
     Tasks(Vec<TaskEntry>),
 }
@@ -132,6 +133,7 @@ enum SettingsTab {
     System,
     Privacy,
     Drivers,
+    Steps,
 }
 
 impl ConfirmAction {
@@ -399,6 +401,19 @@ impl HelperApp {
                     Err(error) => self.log.push_str(&format!("Save failed: {error:#}\n")),
                 }
             }
+            Ok(Msg::Step(result)) => {
+                self.busy = None;
+                match result {
+                    Ok(notes) => {
+                        for note in notes {
+                            self.log.push_str(&note);
+                            self.log.push('\n');
+                        }
+                        self.log.push_str("Step finished.\n");
+                    }
+                    Err(error) => self.log.push_str(&format!("Step failed: {error:#}\n")),
+                }
+            }
             Ok(Msg::Progress(value, text)) => {
                 self.progress = value.clamp(0.0, 1.0);
                 let stamp = Local::now().format("%H:%M:%S");
@@ -570,13 +585,7 @@ impl HelperApp {
         )
     }
 
-    fn start_save(&mut self) {
-        if self.busy.is_some() {
-            return;
-        }
-        crate::util::set_sequential_copy(self.sequential_copy);
-        self.busy = Some("Saving snapshot".to_string());
-        self.progress = 0.0;
+    fn build_request(&self) -> SaveRequest {
         let startup_selection = self.startup_config.as_ref().map(|config| StartupSelection {
             entries: config
                 .entries
@@ -607,7 +616,7 @@ impl HelperApp {
         } else {
             None
         };
-        let request = SaveRequest {
+        SaveRequest {
             dir: PathBuf::from(&self.snapshot_dir),
             privacy: self.privacy,
             privacy_revert: self.privacy_revert,
@@ -628,7 +637,39 @@ impl HelperApp {
             system: self.system,
             rewrite_files: self.rewrite_files,
             synchronize: self.synchronize,
-        };
+        }
+    }
+
+    fn start_step(&mut self, step: save::SaveStep) {
+        if self.busy.is_some() {
+            return;
+        }
+        crate::util::set_sequential_copy(self.sequential_copy);
+        let label = format!("Running step: {}", step.label());
+        self.busy = Some(label.clone());
+        self.progress = 0.0;
+        self.log.push_str(&format!("{label}\n"));
+        let request = self.build_request();
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        thread::spawn(move || {
+            let progress_tx = tx.clone();
+            let progress = move |value: f32, text: &str| {
+                let _ = progress_tx.send(Msg::Progress(value, text.to_string()));
+            };
+            let result = save::run_step(&request, step, &progress);
+            let _ = tx.send(Msg::Step(result));
+        });
+    }
+
+    fn start_save(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        crate::util::set_sequential_copy(self.sequential_copy);
+        self.busy = Some("Saving snapshot".to_string());
+        self.progress = 0.0;
+        let request = self.build_request();
         self.log.push_str("Saving the checked items.\n");
         self.log.push_str(&format!(
             "Snapshot target: {}. External or network drives copy many small files slowly.\n",
@@ -823,6 +864,13 @@ impl HelperApp {
                             if self.tasks_loading {
                                 ui.label("Scanning scheduled tasks…");
                             } else if let Some(config) = self.tasks_config.as_mut() {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Snapshot: {}",
+                                        self.snapshot_dir
+                                    ))
+                                    .small(),
+                                );
                                 let saved = &config.saved;
                                 for (task, checked) in &mut config.tasks {
                                     let suffix = if saved.contains(&task_key(task)) {
@@ -1040,10 +1088,11 @@ impl HelperApp {
         });
         config.saved = saved.iter().map(task_key).collect();
         for task in &saved {
-            if config.tasks.iter().any(|(existing, _)| {
+            if let Some((_, checked)) = config.tasks.iter_mut().find(|(existing, _)| {
                 existing.name.eq_ignore_ascii_case(&task.name)
                     && existing.path.eq_ignore_ascii_case(&task.path)
             }) {
+                *checked = true;
                 continue;
             }
             config.tasks.push((task.clone(), true));
@@ -1064,14 +1113,17 @@ impl HelperApp {
             saved: std::collections::HashSet::new(),
         });
         for task in discovered {
-            if config.tasks.iter().any(|(existing, _)| {
+            let saved = config.saved.contains(&task_key(task));
+            if let Some((_, checked)) = config.tasks.iter_mut().find(|(existing, _)| {
                 existing.name.eq_ignore_ascii_case(&task.name)
                     && existing.path.eq_ignore_ascii_case(&task.path)
             }) {
+                if saved {
+                    *checked = true;
+                }
                 continue;
             }
-            let checked = config.saved.contains(&task_key(task));
-            config.tasks.push((task.clone(), checked));
+            config.tasks.push((task.clone(), saved));
         }
     }
 
@@ -1352,9 +1404,6 @@ impl eframe::App for HelperApp {
                 if ui.button(toggle).clicked() {
                     self.show_log = !self.show_log;
                 }
-                if self.busy.is_some() {
-                    ui.label("Running… the Save/Scan buttons are disabled until it finishes.");
-                }
             });
         });
 
@@ -1385,6 +1434,7 @@ impl eframe::App for HelperApp {
                             SettingsTab::Drivers,
                             "Drivers",
                         );
+                        ui.selectable_value(&mut self.settings_tab, SettingsTab::Steps, "Steps");
                     });
                     ui.separator();
                     if self.settings_tab == SettingsTab::System {
@@ -1701,6 +1751,28 @@ impl eframe::App for HelperApp {
                     if let Some(index) = remove_script {
                         self.custom_scripts.remove(index);
                     }
+                    }
+                    if self.settings_tab == SettingsTab::Steps {
+                        ui.separator();
+                        ui.label("Run one save step manually");
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Save apps now").clicked() {
+                                self.start_step(save::SaveStep::Apps);
+                            }
+                            if ui.button("Save files/configs now").clicked() {
+                                self.start_step(save::SaveStep::Files);
+                            }
+                            if ui.button("Save system now").clicked() {
+                                self.start_step(save::SaveStep::System);
+                            }
+                            if ui.button("Save privacy + debloat now").clicked() {
+                                self.start_step(save::SaveStep::Privacy);
+                            }
+                            if ui.button("Prepare offline drivers now").clicked() {
+                                self.start_step(save::SaveStep::Drivers);
+                            }
+                        });
+                        ui.label("Restore steps: reinstall-helper.exe restore --snapshot <folder> --step apps|files|system|drivers|packages|privacy|extensions|bookmarks|profiles|settings|tweaks|scripts");
                     }
                 });
             });
