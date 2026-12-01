@@ -736,23 +736,54 @@ fn install_offline_drivers(snapshot: &Path, log: &mut LogFile) -> Result<()> {
         log.line("Offline driver mode, but the snapshot has no drivers folder. Skipped.");
         return Ok(());
     }
-    let inf = drivers.join("*.inf").to_string_lossy().into_owned();
-    match util::run(
-        "pnputil",
-        &["/add-driver", inf.as_str(), "/subdirs", "/install"],
-    ) {
-        Ok(captured) => {
-            log.line(captured.stdout.trim());
-            if captured.code != 0 {
-                log.line(&format!("Driver import exit {}", captured.code));
+    let nvidia = drivers.join("nvidia");
+    if let Ok(entries) = fs::read_dir(&drivers) {
+        for entry in entries.filter_map(Result::ok) {
+            if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.eq_ignore_ascii_case("nvidia") || name.eq_ignore_ascii_case("SDIO") {
+                continue;
+            }
+            let inf = entry.path().join("*.inf").to_string_lossy().into_owned();
+            match util::run(
+                "pnputil",
+                &["/add-driver", inf.as_str(), "/subdirs", "/install"],
+            ) {
+                Ok(captured) => {
+                    log.line(&format!("{name}: driver import exit {}", captured.code));
+                    let text = captured.stdout.trim();
+                    if !text.is_empty() {
+                        log.line(text);
+                    }
+                }
+                Err(error) => log.line(&format!("{name}: driver import failed: {error:#}")),
             }
         }
-        Err(error) => log.line(&format!("Driver import failed: {error:#}")),
     }
-    let nvidia = drivers.join("nvidia");
+    let has_root_inf = fs::read_dir(&drivers)
+        .map(|entries| {
+            entries.filter_map(Result::ok).any(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("inf"))
+            })
+        })
+        .unwrap_or(false);
+    if has_root_inf {
+        let inf = drivers.join("*.inf").to_string_lossy().into_owned();
+        match util::run("pnputil", &["/add-driver", inf.as_str(), "/install"]) {
+            Ok(captured) => log.line(captured.stdout.trim()),
+            Err(error) => log.line(&format!("Driver import failed: {error:#}")),
+        }
+    }
+    crate::drivers::install_offline_sdio(&drivers, log)?;
     if nvidia.is_dir() {
         if let Some(setup) = find_named(&nvidia, "setup.exe") {
-            log.line("Installing the prepared clean NVIDIA driver.");
+            log.line("Installing the prepared clean NVIDIA driver (display driver wins).");
             match util::run(
                 &setup.to_string_lossy(),
                 &["-s", "-noreboot", "-noeula", "-nofinish", "-clean"],
@@ -762,7 +793,6 @@ fn install_offline_drivers(snapshot: &Path, log: &mut LogFile) -> Result<()> {
             }
         }
     }
-    crate::drivers::install_offline_sdio(&drivers, log)?;
     Ok(())
 }
 

@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use anyhow::Result;
+use chrono::Local;
 use eframe::egui;
 
 use crate::icons;
@@ -18,6 +19,7 @@ use crate::save::{
     SystemSelection,
 };
 use crate::scan;
+use crate::theme;
 
 enum Msg {
     Scan(Box<Result<ScanResult>>),
@@ -86,16 +88,25 @@ fn selected_files(
     standard: &[FileChoice],
     restore: bool,
 ) -> Vec<FileChoice> {
-    config
+    let mut out: Vec<FileChoice> = config
         .iter()
         .chain(standard)
         .filter(|choice| choice.checked)
         .cloned()
-        .map(|mut choice| {
-            choice.restore = restore;
-            choice
-        })
-        .collect()
+        .collect();
+    out.sort_by_key(|choice| choice.source.components().count());
+    let mut chosen: Vec<PathBuf> = Vec::new();
+    out.retain(|choice| {
+        if chosen.iter().any(|path| choice.source.starts_with(path)) {
+            return false;
+        }
+        chosen.push(choice.source.clone());
+        true
+    });
+    for choice in &mut out {
+        choice.restore = restore;
+    }
+    out
 }
 
 fn same_folder(left: &Path, right: &Path) -> bool {
@@ -149,58 +160,12 @@ pub fn launch() -> Result<()> {
         "Reinstall Helper",
         options,
         Box::new(|cc| {
-            apply_dark_style(&cc.egui_ctx);
+            theme::setup_fonts(&cc.egui_ctx);
+            theme::apply_theme(&cc.egui_ctx, &theme::Pal::dark());
             Ok(Box::new(HelperApp::new()))
         }),
     )
     .map_err(|error| anyhow::anyhow!("{error}"))
-}
-
-fn apply_dark_style(ctx: &egui::Context) {
-    let panel = egui::Color32::from_rgb(30, 33, 40);
-    let window = egui::Color32::from_rgb(24, 26, 31);
-    let field = egui::Color32::from_rgb(17, 19, 23);
-    let surface = egui::Color32::from_rgb(42, 46, 56);
-    let surface_hi = egui::Color32::from_rgb(54, 60, 72);
-    let accent = egui::Color32::from_rgb(99, 102, 241);
-
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = panel;
-    visuals.window_fill = window;
-    visuals.extreme_bg_color = field;
-    visuals.faint_bg_color = surface;
-    visuals.hyperlink_color = egui::Color32::from_rgb(129, 140, 248);
-    visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(99, 102, 241, 110);
-    visuals.selection.stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
-    visuals.window_rounding = egui::Rounding::same(10.0);
-    visuals.menu_rounding = egui::Rounding::same(8.0);
-    let corner = egui::Rounding::same(6.0);
-    for widget in [
-        &mut visuals.widgets.noninteractive,
-        &mut visuals.widgets.inactive,
-        &mut visuals.widgets.hovered,
-        &mut visuals.widgets.active,
-        &mut visuals.widgets.open,
-    ] {
-        widget.rounding = corner;
-    }
-    visuals.widgets.noninteractive.bg_fill = panel;
-    visuals.widgets.noninteractive.weak_bg_fill = panel;
-    visuals.widgets.inactive.bg_fill = surface;
-    visuals.widgets.inactive.weak_bg_fill = surface;
-    visuals.widgets.hovered.bg_fill = surface_hi;
-    visuals.widgets.hovered.weak_bg_fill = surface_hi;
-    visuals.widgets.active.bg_fill = accent;
-    visuals.widgets.active.weak_bg_fill = accent;
-    ctx.set_visuals(visuals);
-
-    let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = egui::vec2(8.0, 7.0);
-    style.spacing.button_padding = egui::vec2(10.0, 5.0);
-    style.spacing.interact_size.y = 26.0;
-    style.spacing.window_margin = egui::Margin::same(10.0);
-    style.spacing.menu_margin = egui::Margin::same(8.0);
-    ctx.set_style(style);
 }
 
 struct HelperApp {
@@ -237,12 +202,14 @@ struct HelperApp {
     show_log: bool,
     rewrite_files: bool,
     synchronize: bool,
+    sequential_copy: bool,
     log: String,
     busy: Option<String>,
     progress: f32,
     confirm: Option<ConfirmAction>,
     rx: Option<Receiver<Msg>>,
     icons: HashMap<String, Option<egui::TextureHandle>>,
+    pal: theme::Pal,
 }
 
 impl HelperApp {
@@ -301,12 +268,14 @@ impl HelperApp {
             show_log: true,
             rewrite_files: false,
             synchronize: false,
+            sequential_copy: false,
             log: "Scan this PC, check what should survive the reinstall, then Save.\n".to_string(),
             busy: None,
             progress: 0.0,
             confirm: None,
             rx: None,
             icons: HashMap::new(),
+            pal: theme::Pal::dark(),
         }
     }
 
@@ -389,8 +358,8 @@ impl HelperApp {
             }
             Ok(Msg::Progress(value, text)) => {
                 self.progress = value.clamp(0.0, 1.0);
-                self.log.push_str(&text);
-                self.log.push('\n');
+                let stamp = Local::now().format("%H:%M:%S");
+                self.log.push_str(&format!("[{stamp}] {text}\n"));
                 self.busy = Some(text);
                 self.rx = Some(rx);
             }
@@ -523,10 +492,46 @@ impl HelperApp {
         self.extra_folder.clear();
     }
 
+    fn saved_bytes_estimate(&self) -> u64 {
+        let mut bytes: u64 = 0;
+        for app in &self.apps {
+            if app.checked && app.source == AppSource::Exe {
+                bytes += app.payload_bytes;
+            }
+        }
+        for choice in self.files.iter().chain(self.standard_folders.iter()) {
+            if choice.checked {
+                bytes += choice.bytes;
+            }
+        }
+        for choice in &self.bookmarks {
+            if choice.checked {
+                bytes += choice.bytes;
+            }
+        }
+        for choice in &self.profiles {
+            if choice.checked {
+                bytes += choice.bytes;
+            }
+        }
+        bytes
+    }
+
+    fn estimate_label(&self) -> String {
+        let bytes = self.saved_bytes_estimate();
+        let minutes = bytes as f64 / (25.0 * 1_000_000.0) / 60.0;
+        format!(
+            "Estimated copy: {} (about {:.0} min at ~25 MB/s; slower on external or HDD targets)",
+            format_bytes(bytes),
+            minutes
+        )
+    }
+
     fn start_save(&mut self) {
         if self.busy.is_some() {
             return;
         }
+        crate::util::set_sequential_copy(self.sequential_copy);
         self.busy = Some("Saving snapshot".to_string());
         self.progress = 0.0;
         let startup_selection = self.startup_config.as_ref().map(|config| StartupSelection {
@@ -586,6 +591,21 @@ impl HelperApp {
             "Snapshot target: {}. External or network drives copy many small files slowly.\n",
             self.snapshot_dir
         ));
+        let debug_apps = self.apps.iter().filter(|app| app.checked).count();
+        let debug_files = self.files.iter().filter(|choice| choice.checked).count()
+            + self
+                .standard_folders
+                .iter()
+                .filter(|choice| choice.checked)
+                .count();
+        let debug_bookmarks = self.bookmarks.iter().filter(|choice| choice.checked).count();
+        let debug_profiles = self.profiles.iter().filter(|choice| choice.checked).count();
+        self.log.push_str(&format!(
+            "[debug] {} programs, {} folders, {} bookmarks, {} profiles\n",
+            debug_apps, debug_files, debug_bookmarks, debug_profiles
+        ));
+        self.log
+            .push_str(&format!("[debug] {}\n", self.estimate_label()));
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         thread::spawn(move || {
@@ -656,6 +676,12 @@ impl HelperApp {
                 ui.vertical_centered(|ui| {
                     ui.label(action.question());
                 });
+                if action == ConfirmAction::Save {
+                    ui.add_space(6.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(self.estimate_label());
+                    });
+                }
                 ui.add_space(10.0);
                 let size = egui::vec2(96.0, 28.0);
                 ui.horizontal(|ui| {
@@ -1071,7 +1097,7 @@ impl eframe::App for HelperApp {
                     .inner_margin(egui::Margin::symmetric(10.0, 8.0)),
             )
             .show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            ui.add_enabled_ui(self.busy.is_none(), |ui| {
                 hint(ui.label("Snapshot"), "Folder this PC is saved into.");
                 hint(
                     ui.add(egui::TextEdit::singleline(&mut self.snapshot_dir).desired_width(420.0)),
@@ -1084,7 +1110,7 @@ impl eframe::App for HelperApp {
                 }
                 ui.add_enabled_ui(self.busy.is_none(), |ui| {
                     if hint(
-                        ui.button("Scan"),
+                        theme::button(ui, &self.pal, "Scan", theme::Variant::Outline, true),
                         "Read programs and folders from this PC. Checks you already set stay on.",
                     )
                     .clicked()
@@ -1097,7 +1123,7 @@ impl eframe::App for HelperApp {
                         }
                     }
                     if hint(
-                        ui.button("Load"),
+                        theme::button(ui, &self.pal, "Load", theme::Variant::Outline, true),
                         "Open a snapshot and show the programs and folders it saved.",
                     )
                     .clicked()
@@ -1110,7 +1136,7 @@ impl eframe::App for HelperApp {
                         }
                     }
                     if hint(
-                        ui.button("Save"),
+                        theme::button(ui, &self.pal, "Save", theme::Variant::Primary, true),
                         "Write the checked programs and folders into the snapshot folder.",
                     )
                     .clicked()
@@ -1120,7 +1146,7 @@ impl eframe::App for HelperApp {
                     }
                 });
             });
-            ui.horizontal(|ui| {
+            ui.add_enabled_ui(self.busy.is_none(), |ui| {
                 hint(
                     ui.label("Filter"),
                     "Show programs whose name, package, or source contains this text.",
@@ -1148,7 +1174,13 @@ impl eframe::App for HelperApp {
                     self.confirm = Some(ConfirmAction::ClearShown);
                 }
                 if hint(
-                    ui.button("Clear programs"),
+                    theme::button(
+                        ui,
+                        &self.pal,
+                        "Clear programs",
+                        theme::Variant::Destructive,
+                        true,
+                    ),
                     "Remove matching programs from the list. An empty filter removes the whole list.",
                 )
                 .clicked()
@@ -1162,7 +1194,7 @@ impl eframe::App for HelperApp {
                     "Hide games"
                 };
                 if hint(
-                    ui.button(hide_label),
+                    theme::button(ui, &self.pal, hide_label, theme::Variant::Ghost, true),
                     "Hide or show game installs in the list. Nothing is removed.",
                 )
                 .clicked()
@@ -1171,7 +1203,13 @@ impl eframe::App for HelperApp {
                     self.toggle_games();
                 }
                 if hint(
-                    ui.button("Remove games"),
+                    theme::button(
+                        ui,
+                        &self.pal,
+                        "Remove games",
+                        theme::Variant::Destructive,
+                        true,
+                    ),
                     "Remove Steam, Epic, and other game installs from the list. Rockstar Games SDK stays.",
                 )
                 .clicked()
@@ -1191,6 +1229,10 @@ impl eframe::App for HelperApp {
                     ui.radio_value(&mut self.synchronize, true, "Synchronize"),
                     "Make the snapshot folder match the original. Files you removed from the original are removed from the snapshot too.",
                 );
+                hint(
+                    ui.checkbox(&mut self.sequential_copy, "Sequential copy (HDD)"),
+                    "Single-file-order copy. Usually faster on a hard disk with many small files, slower on an SSD.",
+                );
             });
         });
 
@@ -1204,7 +1246,44 @@ impl eframe::App for HelperApp {
                 )
                 .show(ctx, |ui| {
                     scroll(ui, true, |ui| {
-                        ui.monospace(&self.log);
+                        for line in self.log.lines() {
+                            let lower = line.to_ascii_lowercase();
+                            let color = if lower.contains("failed")
+                                || lower.contains("error")
+                                || lower.contains("missing")
+                                || lower.contains("in use")
+                            {
+                                egui::Color32::from_rgb(248, 113, 113)
+                            } else if lower.contains("copied")
+                                || lower.contains("saved")
+                                || lower.contains("updated")
+                                || lower.contains("finished")
+                                || lower.contains("ok")
+                            {
+                                egui::Color32::from_rgb(74, 222, 128)
+                            } else if lower.contains("copying")
+                                || lower.contains("updating")
+                                || lower.contains("downloading")
+                                || lower.contains("preparing")
+                                || lower.contains("scanning")
+                                || lower.contains("matching")
+                                || lower.contains("reading")
+                                || lower.contains("writing")
+                            {
+                                egui::Color32::from_rgb(125, 211, 252)
+                            } else if lower.contains("skipped")
+                                || lower.contains("kept")
+                                || lower.contains("no ")
+                                || lower.contains("debug")
+                            {
+                                egui::Color32::from_rgb(250, 204, 21)
+                            } else {
+                                egui::Color32::from_rgb(180, 185, 195)
+                            };
+                            ui.label(
+                                egui::RichText::new(line).monospace().color(color),
+                            );
+                        }
                     });
                 });
         }
@@ -1218,9 +1297,10 @@ impl eframe::App for HelperApp {
             ui.horizontal(|ui| {
                 if let Some(text) = &self.busy {
                     let value = self.progress.clamp(0.0, 1.0);
+                    let width = (ui.available_width() - 220.0).max(280.0);
                     ui.add(
                         egui::ProgressBar::new(value)
-                            .desired_width(320.0)
+                            .desired_width(width)
                             .text(format!("{:.0}%  {text}", value * 100.0)),
                     );
                 } else {
@@ -1231,6 +1311,10 @@ impl eframe::App for HelperApp {
                         checked,
                         self.files.len()
                     ));
+                    if self.saved_bytes_estimate() > 0 {
+                        ui.separator();
+                        ui.label(self.estimate_label());
+                    }
                 }
                 ui.separator();
                 let toggle = if self.show_log { "Hide log" } else { "Show log" };
@@ -1252,9 +1336,14 @@ impl eframe::App for HelperApp {
             )
             .show(ctx, |ui| {
                 scroll(ui, false, |ui| {
+                    let pal = self.pal;
+                    theme::card(ui, &pal, 10.0, |ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     if self.busy.is_some() {
-                        ui.label("Locked while a task is running. Progress and log are at the bottom.");
+                        ui.label(theme::muted(
+                            &self.pal,
+                            "Locked while a task is running. Progress and log are at the bottom.",
+                        ));
                         return;
                     }
                     ui.horizontal_wrapped(|ui| {
@@ -1587,6 +1676,7 @@ impl eframe::App for HelperApp {
                         self.custom_scripts.remove(index);
                     }
                     }
+                    });
                 });
             });
 

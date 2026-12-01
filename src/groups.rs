@@ -36,6 +36,35 @@ pub fn discover() -> ScanResult {
     if let Some(ignore) = git_excludes() {
         push_file_group(&mut files, "Global gitignore", Some(ignore));
     }
+    let under_home = |parts: &[&str]| {
+        util::env_path("USERPROFILE")
+            .map(|root| parts.iter().fold(root, |path, part| path.join(*part)))
+    };
+    push_dir(
+        &mut files,
+        "OpenCode config",
+        under_home(&[".config", "opencode"]),
+    );
+    push_dir(
+        &mut files,
+        "OpenCode skills",
+        under_home(&[".agents", "skills"]),
+    );
+    push_dir(&mut files, "Claude config", under_home(&[".claude"]));
+    push_dir(&mut files, "Codex config", under_home(&[".codex"]));
+    push_dir(&mut files, "Gemini config", under_home(&[".gemini"]));
+    push_dir(&mut files, "OpenCode data", under_home(&[".opencode"]));
+    push_dir(&mut files, "Cline config", under_home(&[".cline"]));
+    push_dir(&mut files, "Continue config", under_home(&[".continue"]));
+    push_dir(&mut files, "Cursor config", under_home(&[".cursor"]));
+    push_dir(&mut files, "Twinny config", under_home(&[".twinny"]));
+    push_dir(&mut files, "Caveman config", under_home(&[".caveman"]));
+    push_dir(&mut files, "aislop config", under_home(&[".aislop"]));
+    push_dir(
+        &mut files,
+        "OpenChamber config",
+        under_home(&[".config", "openchamber"]),
+    );
 
     let extensions = editor_sets();
     let (bookmarks, browser_profiles) = browsers();

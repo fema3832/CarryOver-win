@@ -16,10 +16,11 @@ pub fn install(log: &mut LogFile) -> Result<()> {
     fs::create_dir_all(&work)?;
     wait_for_network(log);
     block_windows_update_drivers(log)?;
-    install_nvidia(log, &work)?;
     install_oem_enterprise(log)?;
     install_lenovo(log, &work)?;
     install_sdio(log, &work)?;
+    log.line("Clean NVIDIA driver runs last so the display driver is not taken from SDIO.");
+    install_nvidia(log, &work)?;
     Ok(())
 }
 
@@ -502,26 +503,60 @@ fn prepare_sdio_offline(
         log.line("Offline drivers: SDIO executable not found.");
         return Ok(());
     };
+    let drivers = sdio_dir.join("drivers");
+    let indexes = sdio_dir.join("indexes");
+    let logs = sdio_dir.join("logs");
+    fs::create_dir_all(&drivers)?;
+    fs::create_dir_all(&logs)?;
     let script = std::env::temp_dir().join("reinstall-helper-sdio-prepare.txt");
     fs::write(
         &script,
-        "logging on\ncheckupdates\nget indexes\ninit\nselect missing better\nget driverpacks selected\nend\n",
+        "logging on\nactivetorrent 1\ncheckupdates\nget indexes\ninit\nselect missing better\ncheckupdates\nget driverpacks selected\nend\n",
     )?;
     progress(0.80, "SDIO: downloading this PC's driver packs (accept UAC)");
     log.line("Offline drivers: SDIO is downloading this PC's driver packs. Accept the UAC prompt.");
     let arg = format!("-script:{}", script.display());
+    let drp_arg = format!("-drp_dir:{}", drivers.display());
+    let idx_arg = format!("-index_dir:{}", indexes.display());
+    let log_arg = format!("-log_dir:{}", logs.display());
+    let args = [
+        arg.as_str(),
+        "-nogui",
+        "-autoclose",
+        drp_arg.as_str(),
+        idx_arg.as_str(),
+        log_arg.as_str(),
+    ];
     let captured = if util::is_admin() {
-        run_in(&sdio_dir, &exe.to_string_lossy(), &[&arg])?
+        run_in(&sdio_dir, &exe.to_string_lossy(), &args)?
     } else {
-        util::run_elevated(&exe, &[&arg], &sdio_dir)?
+        util::run_elevated(&exe, &args, &sdio_dir)?
     };
     let _ = fs::remove_file(&script);
     log.line(captured.stdout.trim());
     if !captured.stderr.trim().is_empty() {
         log.line(captured.stderr.trim());
     }
+    log.line(&format!("Driver packs are in {}", drivers.display()));
+    if let Some(newest) = newest_file(&logs) {
+        if let Ok(text) = fs::read_to_string(&newest) {
+            let lines: Vec<&str> = text.lines().collect();
+            for line in lines.iter().rev().take(30).rev() {
+                log.line(line);
+            }
+        }
+    }
     log.line(&format!("SDIO download-only exit {}", captured.code));
     Ok(())
+}
+
+fn newest_file(dir: &Path) -> Option<PathBuf> {
+    fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().map(|kind| kind.is_file()).unwrap_or(false))
+        .max_by_key(|entry| entry.metadata().and_then(|meta| meta.modified()).ok())
+        .map(|entry| entry.path())
 }
 
 pub fn install_offline_sdio(target: &Path, log: &mut LogFile) -> Result<()> {
@@ -538,7 +573,7 @@ pub fn install_offline_sdio(target: &Path, log: &mut LogFile) -> Result<()> {
     )?;
     log.line("SDIO is installing the prepared driver packs offline.");
     let arg = format!("-script:{}", script.display());
-    let captured = run_in(dir, &exe.to_string_lossy(), &[&arg])?;
+    let captured = run_in(dir, &exe.to_string_lossy(), &[arg.as_str(), "-autoclose"])?;
     let _ = fs::remove_file(&script);
     log.line(captured.stdout.trim());
     if !captured.stderr.trim().is_empty() {
@@ -600,16 +635,23 @@ fn prepare_nvidia(target: &Path, log: &mut LogFile, progress: &dyn Fn(f32, &str)
 
 fn prepare_lenovo(target: &Path, log: &mut LogFile, progress: &dyn Fn(f32, &str)) -> Result<()> {
     let Some((manufacturer, model)) = computer()? else {
+        log.line("Offline drivers: could not read the Lenovo manufacturer/model; SDIO covers it.");
         return Ok(());
     };
     if !manufacturer.to_ascii_lowercase().contains("lenovo") {
         return Ok(());
     }
     let Some(machine) = machine_type(&model) else {
+        log.line(&format!(
+            "Offline drivers: model {model} has no Lenovo SCCM machine type; SDIO covers it."
+        ));
         return Ok(());
     };
     let catalog = http_text("https://download.lenovo.com/cdrt/td/catalogv2.xml")?;
     let Some(url) = newest_sccm_url(&catalog, &machine) else {
+        log.line(&format!(
+            "Offline drivers: no Lenovo SCCM pack for {machine}; SDIO covers it."
+        ));
         return Ok(());
     };
     progress(0.72, "Downloading Lenovo driver pack");

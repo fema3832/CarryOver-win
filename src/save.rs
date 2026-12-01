@@ -229,9 +229,18 @@ pub fn save(request: &SaveRequest, progress: &dyn Fn(f32, &str)) -> Result<SaveO
                 &request.files,
                 mode,
                 progress,
+                0.35,
+                0.12,
             )?);
-            let (mut files, mut warnings) =
-                append_new_files(dir, existing.files, &request.files, mode, progress)?;
+            let (mut files, mut warnings) = append_new_files(
+                dir,
+                existing.files,
+                &request.files,
+                mode,
+                progress,
+                0.47,
+                0.13,
+            )?;
             notes.append(&mut warnings);
             sync_restore_flags(&mut files, &request.files);
             (
@@ -243,13 +252,27 @@ pub fn save(request: &SaveRequest, progress: &dyn Fn(f32, &str)) -> Result<SaveO
             )
         } else {
             let (files, mut warnings) =
-                store_choices(dir, "file", &request.files, mode, progress)?;
+                store_choices(dir, "file", &request.files, mode, progress, 0.35, 0.17)?;
             notes.append(&mut warnings);
-            let (bookmarks, mut warnings) =
-                store_choices(dir, "bookmark", &request.bookmarks, mode, progress)?;
+            let (bookmarks, mut warnings) = store_choices(
+                dir,
+                "bookmark",
+                &request.bookmarks,
+                mode,
+                progress,
+                0.52,
+                0.04,
+            )?;
             notes.append(&mut warnings);
-            let (browser_profiles, mut warnings) =
-                store_choices(dir, "profile", &request.profiles, mode, progress)?;
+            let (browser_profiles, mut warnings) = store_choices(
+                dir,
+                "profile",
+                &request.profiles,
+                mode,
+                progress,
+                0.56,
+                0.04,
+            )?;
             notes.append(&mut warnings);
             let look = if request.look_checked {
                 let (look, mut warnings) = store_look(dir, &request.look)?;
@@ -1300,8 +1323,20 @@ fn refresh_stored_files(
     choices: &[FileChoice],
     mode: CopyMode,
     progress: &dyn Fn(f32, &str),
+    base: f32,
+    span: f32,
 ) -> Result<Vec<String>> {
     let mut notes = Vec::new();
+    let pending = stored
+        .iter()
+        .filter(|saved| {
+            choices
+                .iter()
+                .any(|choice| choice.checked && saved.resolve() == choice.source)
+        })
+        .count()
+        .max(1);
+    let mut done = 0usize;
     for saved in stored {
         let Some(choice) = choices
             .iter()
@@ -1312,9 +1347,15 @@ fn refresh_stored_files(
         if !choice.source.exists() {
             anyhow::bail!("{} is missing: {}", choice.label, choice.source.display());
         }
+        done += 1;
+        let frac = base + span * (done as f32 / pending as f32);
         progress(
-            0.35,
-            &format!("Updating {} ({})", choice.label, format_bytes(choice.bytes)),
+            frac,
+            &format!(
+                "Updating {done}/{pending}: {} ({})",
+                choice.label,
+                format_bytes(choice.bytes)
+            ),
         );
         let started = Instant::now();
         let outcome = copy_tree_mode(
@@ -1328,9 +1369,9 @@ fn refresh_stored_files(
         }
         util::remove_cache_dirs(&dir.join(&saved.rel_in_snapshot));
         progress(
-            0.35,
+            frac,
             &format!(
-                "Updated {} ({}) in {:.1}s",
+                "Updated {done}/{pending}: {} ({}) in {:.1}s",
                 choice.label,
                 format_bytes(choice.bytes),
                 started.elapsed().as_secs_f32()
@@ -1346,16 +1387,35 @@ fn append_new_files(
     choices: &[FileChoice],
     mode: CopyMode,
     progress: &dyn Fn(f32, &str),
+    base: f32,
+    span: f32,
 ) -> Result<(Vec<SavedPath>, Vec<String>)> {
     let mut notes = Vec::new();
     let mut index = stored.len();
+    let pending = choices
+        .iter()
+        .filter(|choice| {
+            choice.checked
+                && !stored
+                    .iter()
+                    .any(|saved| saved.resolve() == choice.source)
+        })
+        .count();
+    let total = pending.max(1);
+    let mut done = 0usize;
     for choice in choices.iter().filter(|choice| choice.checked) {
         if stored.iter().any(|saved| saved.resolve() == choice.source) {
             continue;
         }
+        done += 1;
+        let frac = base + span * (done as f32 / total as f32);
         progress(
-            0.45,
-            &format!("Copying {} ({})", choice.label, format_bytes(choice.bytes)),
+            frac,
+            &format!(
+                "Copying {done}/{pending}: {} ({})",
+                choice.label,
+                format_bytes(choice.bytes)
+            ),
         );
         let started = Instant::now();
         let destination = choice
@@ -1375,9 +1435,9 @@ fn append_new_files(
         stored.push(saved);
         notes.extend(warnings);
         progress(
-            0.45,
+            frac,
             &format!(
-                "Copied {} ({}) in {:.1}s",
+                "Copied {done}/{pending}: {} ({}) in {:.1}s",
                 choice.label,
                 format_bytes(choice.bytes),
                 started.elapsed().as_secs_f32()
@@ -1394,17 +1454,27 @@ fn store_choices(
     choices: &[FileChoice],
     mode: CopyMode,
     progress: &dyn Fn(f32, &str),
+    base: f32,
+    span: f32,
 ) -> Result<(Vec<SavedPath>, Vec<String>)> {
     let mut stored = Vec::new();
     let mut notes = Vec::new();
+    let pending = choices.iter().filter(|choice| choice.checked).count().max(1);
+    let mut done = 0usize;
     for (index, choice) in choices
         .iter()
         .enumerate()
         .filter(|(_, choice)| choice.checked)
     {
+        done += 1;
+        let frac = base + span * (done as f32 / pending as f32);
         progress(
-            0.4,
-            &format!("Copying {} ({})", choice.label, format_bytes(choice.bytes)),
+            frac,
+            &format!(
+                "Copying {done}/{pending}: {} ({})",
+                choice.label,
+                format_bytes(choice.bytes)
+            ),
         );
         let started = Instant::now();
         let destination = choice
@@ -1424,9 +1494,9 @@ fn store_choices(
         stored.push(saved);
         notes.extend(warnings);
         progress(
-            0.4,
+            frac,
             &format!(
-                "Copied {} ({}) in {:.1}s",
+                "Copied {done}/{pending}: {} ({}) in {:.1}s",
                 choice.label,
                 format_bytes(choice.bytes),
                 started.elapsed().as_secs_f32()
@@ -1489,7 +1559,13 @@ fn store_app_files(
     progress: &dyn Fn(f32, &str),
 ) -> Result<Vec<String>> {
     let mut notes = Vec::new();
-    let total = apps.len().max(1) as f32;
+    let total_count = apps
+        .iter()
+        .filter(|app| app.source == AppSource::Exe && app.checked)
+        .count()
+        .max(1);
+    let total = total_count as f32;
+    let mut done = 0usize;
     for (index, app) in apps.iter_mut().enumerate() {
         if app.source != AppSource::Exe || !app.checked {
             continue;
@@ -1510,7 +1586,11 @@ fn store_app_files(
         };
         let slug = slugify(&choice_name(&source));
         let rel_dir = format!("apps/app-{index}-{slug}");
-        progress(0.03 + 0.30 * (index as f32 / total), &format!("Copying app: {}", app.name));
+        done += 1;
+        progress(
+            0.03 + 0.30 * (done as f32 / total),
+            &format!("Copying app {done}/{total_count}: {}", app.name),
+        );
         let (rel_in_snapshot, kind, outcome) = if is_dir {
             let outcome = copy_tree_mode(&source, &dir.join(&rel_dir), Some(dir), mode)
                 .with_context(|| format!("copy {}", source.display()))?;
@@ -1772,12 +1852,22 @@ mod tests {
             &[unchecked, checked.clone()],
             CopyMode::Update,
             &|_, _| {},
+            0.35,
+            0.25,
         )
         .expect("append");
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].resolve(), folder);
-        let (again, _) = append_new_files(&snapshot, stored, &[checked], CopyMode::Update, &|_, _| {})
-            .expect("append again");
+        let (again, _) = append_new_files(
+            &snapshot,
+            stored,
+            &[checked],
+            CopyMode::Update,
+            &|_, _| {},
+            0.35,
+            0.25,
+        )
+        .expect("append again");
         assert_eq!(again.len(), 1);
         let _ = fs::remove_dir_all(&root);
     }
@@ -1806,6 +1896,8 @@ mod tests {
             std::slice::from_ref(&choice),
             CopyMode::Update,
             &|_, _| {},
+            0.35,
+            0.25,
         )
         .expect("store");
         let copy = snapshot.join(&stored[0].rel_in_snapshot);
@@ -1817,6 +1909,8 @@ mod tests {
             std::slice::from_ref(&choice),
             CopyMode::Update,
             &|_, _| {},
+            0.35,
+            0.25,
         )
         .expect("refresh");
         assert_eq!(fs::read(copy.join("a.txt")).expect("a"), b"hi");
@@ -1851,6 +1945,8 @@ mod tests {
             std::slice::from_ref(&choice),
             CopyMode::Update,
             &|_, _| {},
+            0.35,
+            0.25,
         )
         .expect("store");
         let copy = snapshot.join(&stored[0].rel_in_snapshot);
@@ -1861,6 +1957,8 @@ mod tests {
             std::slice::from_ref(&choice),
             CopyMode::Synchronize,
             &|_, _| {},
+            0.35,
+            0.25,
         )
         .expect("sync");
         assert_eq!(fs::read(copy.join("a.txt")).expect("a"), b"hi");

@@ -2,6 +2,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use walkdir::WalkDir;
@@ -50,7 +51,23 @@ const CACHE_DIRS: &[&str] = &[
     "safe browsing",
     "safe_browsing",
     "thumbnails",
+    "workspacestorage",
+    "history",
+    "cachedprofilesdata",
+    "cachedextensionvsixs",
+    "cachedvsixs",
+    "statsig",
+    "shell-snapshots",
+    "shell_snapshots",
+    "todos",
+    "node_modules",
 ];
+
+static SEQUENTIAL_COPY: AtomicBool = AtomicBool::new(false);
+
+pub fn set_sequential_copy(value: bool) {
+    SEQUENTIAL_COPY.store(value, Ordering::Relaxed);
+}
 
 pub fn is_cache_dir(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
@@ -353,7 +370,6 @@ fn copy_with_robocopy(
         "/DCOPY:DAT",
         "/R:1",
         "/W:1",
-        "/MT:32",
         "/NFL",
         "/NDL",
         "/NJH",
@@ -361,6 +377,11 @@ fn copy_with_robocopy(
         "/NP",
         "/XJ",
     ]);
+    cmd.arg(if SEQUENTIAL_COPY.load(Ordering::Relaxed) {
+        "/MT:1"
+    } else {
+        "/MT:32"
+    });
     if source.is_dir() {
         cmd.arg("/XD");
         for name in CACHE_DIRS {
