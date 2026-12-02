@@ -266,6 +266,7 @@ struct HelperApp {
     drivers: DriverMode,
     apps: Vec<AppEntry>,
     files: Vec<FileChoice>,
+    config_filter: String,
     expanded_configs: HashSet<String>,
     standard_folders: Vec<FileChoice>,
     standard_sizes: Arc<Mutex<HashMap<PathBuf, u64>>>,
@@ -338,6 +339,7 @@ impl HelperApp {
             drivers: DriverMode::default(),
             apps: Vec::new(),
             files: Vec::new(),
+            config_filter: String::new(),
             expanded_configs: HashSet::new(),
             standard_folders,
             standard_sizes,
@@ -1768,6 +1770,13 @@ impl eframe::App for HelperApp {
                         copy_plan_ui(ui, &mut self.files_mode);
                     });
                     ui.horizontal(|ui| {
+                        hint(ui.label("Filter"), "Show configs whose name or path contains this text.");
+                        hint(
+                            ui.text_edit_singleline(&mut self.config_filter),
+                            "Leave empty to show every config.",
+                        );
+                    });
+                    ui.horizontal(|ui| {
                         if hint(
                             ui.button("Delete configs of unchecked apps"),
                             "Remove app config folders whose owning app is not checked AND the config itself is not checked. A config you checked by hand is kept.",
@@ -1807,6 +1816,7 @@ impl eframe::App for HelperApp {
                         }
                     }
                     let mut remove_group = None;
+                    let needle = self.config_filter.trim().to_ascii_lowercase();
                     for (slot, (key, label, indices)) in groups.iter().enumerate() {
                         let total_bytes: u64 =
                             indices.iter().map(|&index| self.files[index].bytes).sum();
@@ -1829,6 +1839,14 @@ impl eframe::App for HelperApp {
                         } else {
                             first
                         };
+                        if !needle.is_empty()
+                            && !label.to_ascii_lowercase().contains(&needle)
+                            && !paths
+                                .iter()
+                                .any(|path| path.to_ascii_lowercase().contains(&needle))
+                        {
+                            continue;
+                        }
                         let all_paths = paths.join("\n");
                         let mut checked = indices.iter().any(|&index| self.files[index].checked);
                         ui.horizontal(|ui| {
