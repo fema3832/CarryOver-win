@@ -1026,6 +1026,47 @@ fn valid_oosu_cfg(path: &Path) -> bool {
             || text.contains("\t-"))
 }
 
+pub fn snapshot_scripts(dir: &Path) -> Vec<PathBuf> {
+    let scripts = dir.join("scripts");
+    let Ok(entries) = fs::read_dir(&scripts) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            if !path.is_file() {
+                return false;
+            }
+            let ext = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !matches!(ext.as_str(), "bat" | "cmd" | "ps1") {
+                return false;
+            }
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            !matches!(
+                name.as_str(),
+                "privacy-script.bat" | "00-debloat-curated.bat"
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn same_file(left: &Path, right: &Path) -> bool {
+    match (fs::canonicalize(left), fs::canonicalize(right)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => left == right,
+    }
+}
+
 fn copy_custom_scripts(dir: &Path, scripts: &[PathBuf]) -> Result<Vec<String>> {
     if scripts.is_empty() {
         return Ok(Vec::new());
@@ -1038,7 +1079,11 @@ fn copy_custom_scripts(dir: &Path, scripts: &[PathBuf]) -> Result<Vec<String>> {
             continue;
         }
         let name = source.file_name().unwrap_or_default();
-        fs::copy(source, target.join(name))
+        let destination = target.join(name);
+        if same_file(source, &destination) {
+            continue;
+        }
+        fs::copy(source, &destination)
             .with_context(|| format!("copy {}", source.display()))?;
         copied += 1;
     }

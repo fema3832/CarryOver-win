@@ -536,6 +536,7 @@ impl HelperApp {
             }
         }
         self.normalize_config_groups();
+        self.custom_scripts = save::snapshot_scripts(Path::new(self.snapshot_dir.trim()));
         self.extensions = loaded.extensions;
         self.bookmarks = loaded.bookmarks;
         self.profiles = loaded.profiles;
