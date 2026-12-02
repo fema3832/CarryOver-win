@@ -1,28 +1,37 @@
 <a id="readme-top"></a>
 
-<br />
 <div align="center">
+  <img src="assets/icon.svg" alt="CarryOver icon" width="96" height="96">
+
+  <h1>CarryOver</h1>
 
   <p>
-    <a href="https://github.com/fema3832/carryover-win/actions/workflows/deploy.yml"><img src="https://github.com/fema3832/carryover-win/actions/workflows/deploy.yml/badge.svg" alt="Build"></a>
-    <a href="https://github.com/fema3832/carryover-win/releases"><img src="https://img.shields.io/github/v/release/fema3832/carryover-win?include_prereleases&label=release&style=flat-square" alt="Release"></a>
-    <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-blue?style=flat-square" alt="Platform">
-    <img src="https://img.shields.io/badge/rust-stable-orange?style=flat-square&logo=rust" alt="Rust">
+    A native Windows app in Rust for reinstalls.
+    <br />
+    Save your apps, configs, drivers and settings, then restore them on the fresh install.
   </p>
 
-  <h3>CarryOver</h3>
+  <p>
+    <a href="https://github.com/fema3832/CarryOver-win/releases/latest"><strong>Download the latest release »</strong></a>
+    <br />
+    <br />
+    <a href="https://github.com/fema3832/CarryOver-win/issues/new?labels=bug">Report a bug</a>
+    ·
+    <a href="https://github.com/fema3832/CarryOver-win/issues/new?labels=enhancement">Request a feature</a>
+    ·
+    <a href="#usage">Usage</a>
+  </p>
 
-  <p align="center">
-    Save your Windows setup before a wipe, then carry it over to the fresh install.
-    <br />
-    <a href="https://github.com/fema3832/carryover-win/releases"><strong>Download the latest build »</strong></a>
-    <br />
-    <br />
-    <a href="https://github.com/fema3832/carryover-win/issues/new?labels=bug">Report Bug</a>
-    &middot;
-    <a href="https://github.com/fema3832/carryover-win/issues/new?labels=enhancement">Request Feature</a>
+  <p>
+    <img src="https://github.com/fema3832/CarryOver-win/actions/workflows/deploy.yml/badge.svg" alt="Build status" />
+    <img src="https://img.shields.io/github/v/release/fema3832/CarryOver-win?include_prereleases&style=flat-square" alt="Latest release" />
+    <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-blue?style=flat-square" alt="Platform" />
+    <img src="https://img.shields.io/badge/Rust-2021-orange?style=flat-square&logo=rust" alt="Rust 2021" />
+    <img src="https://img.shields.io/github/license/fema3832/CarryOver-win?style=flat-square" alt="License" />
   </p>
 </div>
+
+> **Project status:** early (0.1.x). Windows 10/11 only. Restore needs administrator rights and may request UAC for offline SDIO driver downloads. Offline drivers are machine-specific.
 
 <!-- TABLE OF CONTENTS -->
 <details>
@@ -199,7 +208,9 @@ Contributions are welcome.
 
 ## License
 
-No license file has been added yet. Until one is added, all rights are reserved.
+Distributed under the MIT License. See [LICENSE](LICENSE) for more information.
+
+Third-party components keep their own terms: the embedded privacy.sexy scripts, Snappy Driver Installer Origin, Chocolatey, winget and the NVIDIA driver packages are not relicensed by this project.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

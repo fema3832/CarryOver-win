@@ -2,7 +2,10 @@
 name = "carryover"
 version = "0.1.0"
 edition = "2021"
-description = "Save a Windows setup and restore it unattended after a reinstall."
+description = "Carry Windows apps, configs, drivers and settings over to a fresh install."
+license = "MIT"
+repository = "https://github.com/fema3832/CarryOver-win"
+readme = "README.md"
 publish = false
 
 [dependencies]

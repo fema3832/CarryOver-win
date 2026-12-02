@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="CarryOver icon">
+  <defs>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6366f1"/>
+      <stop offset="1" stop-color="#22d3ee"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="#0b0b0f"/>
+  <rect x="0.75" y="0.75" width="126.5" height="126.5" rx="27.25" fill="none" stroke="#27272a" stroke-width="1.5"/>
+  <rect x="24" y="28" width="46" height="46" rx="11" fill="#fafafa"/>
+  <rect x="46" y="46" width="46" height="46" rx="11" fill="#0b0b0f" stroke="#fafafa" stroke-width="3"/>
+  <path d="M30 92 C 50 108, 68 108, 90 92" stroke="url(#accent)" stroke-width="5" stroke-linecap="round" fill="none"/>
+  <path d="M80 85 L92 92 L80 99" stroke="url(#accent)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</svg>
