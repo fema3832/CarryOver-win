@@ -2156,7 +2156,31 @@ impl eframe::App for HelperApp {
                         });
                     }
                     if let Some(index) = remove_script {
-                        self.custom_scripts.remove(index);
+                        let path = self.custom_scripts.remove(index);
+                        let scripts = Path::new(self.snapshot_dir.trim()).join("scripts");
+                        let mut removed = false;
+                        if path.parent().is_some_and(|parent| same_folder(parent, &scripts)) {
+                            removed = std::fs::remove_file(&path).is_ok();
+                        } else if let Some(name) = path.file_name() {
+                            let generated = name
+                                .to_string_lossy()
+                                .eq_ignore_ascii_case("privacy-script.bat")
+                                || name
+                                    .to_string_lossy()
+                                    .eq_ignore_ascii_case("00-debloat-curated.bat");
+                            if !generated {
+                                let copy = scripts.join(Path::new(name));
+                                if copy.is_file() {
+                                    removed = std::fs::remove_file(&copy).is_ok();
+                                }
+                            }
+                        }
+                        if removed {
+                            self.log.push_str(&format!(
+                                "Deleted {} from the snapshot scripts folder.\n",
+                                path.display()
+                            ));
+                        }
                     }
                     }
                     if self.settings_tab == SettingsTab::Steps {
