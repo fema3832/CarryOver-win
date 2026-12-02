@@ -1,7 +1,7 @@
 <a id="readme-top"></a>
 
 <div align="center">
-  <img src="assets/icon.svg" alt="CarryOver icon" width="96" height="96">
+  <img src="assets/icon.png" alt="CarryOver icon" width="96" height="96">
 
   <h1>CarryOver</h1>
 
