@@ -1106,6 +1106,21 @@ impl HelperApp {
                                     ))
                                     .small(),
                                 );
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Saved tasks in this snapshot: {}",
+                                        config.saved.len()
+                                    ))
+                                    .small(),
+                                );
+                                if config.saved.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "No tasks/index.json was found in this snapshot folder.",
+                                        )
+                                        .small(),
+                                    );
+                                }
                                 let saved = &config.saved;
                                 for (task, checked) in &mut config.tasks {
                                     let suffix = if saved.contains(&task_key(task)) {
@@ -1359,6 +1374,11 @@ impl HelperApp {
                 continue;
             }
             config.tasks.push((task.clone(), saved));
+        }
+        for (task, checked) in &mut config.tasks {
+            if config.saved.contains(&task_key(task)) {
+                *checked = true;
+            }
         }
     }
 
