@@ -14,12 +14,12 @@
   <p align="center">
     Save your Windows setup before a wipe, then carry it over to the fresh install.
     <br />
-    <a href="https://github.com/fema3832/windows-reinstall-helper/releases"><strong>Download the latest build »</strong></a>
+    <a href="https://github.com/fema3832/carryover-win/releases"><strong>Download the latest build »</strong></a>
     <br />
     <br />
-    <a href="https://github.com/fema3832/windows-reinstall-helper/issues/new?labels=bug">Report Bug</a>
+    <a href="https://github.com/fema3832/carryover-win/issues/new?labels=bug">Report Bug</a>
     &middot;
-    <a href="https://github.com/fema3832/windows-reinstall-helper/issues/new?labels=enhancement">Request Feature</a>
+    <a href="https://github.com/fema3832/carryover-win/issues/new?labels=enhancement">Request Feature</a>
   </p>
 </div>
 
@@ -181,7 +181,7 @@ carryover.exe
 - [ ] Code signing for the exe and `restore.cmd`
 - [ ] More translations
 
-See the [open issues](https://github.com/fema3832/windows-reinstall-helper/issues) for planned work.
+See the [open issues](https://github.com/fema3832/carryover-win/issues) for planned work.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -206,7 +206,7 @@ No license file has been added yet. Until one is added, all rights are reserved.
 
 Fejes Máté — [@fema3832](https://github.com/fema3832)
 
-Project: [https://github.com/fema3832/windows-reinstall-helper](https://github.com/fema3832/windows-reinstall-helper)
+Project: [https://github.com/fema3832/carryover-win](https://github.com/fema3832/carryover-win)
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -223,12 +223,12 @@ Project: [https://github.com/fema3832/windows-reinstall-helper](https://github.c
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[build-shield]: https://github.com/fema3832/windows-reinstall-helper/actions/workflows/deploy.yml/badge.svg
-[build-url]: https://github.com/fema3832/windows-reinstall-helper/actions/workflows/deploy.yml
-[release-shield]: https://img.shields.io/github/v/release/fema3832/windows-reinstall-helper?include_prereleases&label=release&style=for-the-badge
-[release-url]: https://github.com/fema3832/windows-reinstall-helper/releases
-[downloads-shield]: https://img.shields.io/github/downloads/fema3832/windows-reinstall-helper/total?style=for-the-badge
+[build-shield]: https://github.com/fema3832/carryover-win/actions/workflows/deploy.yml/badge.svg
+[build-url]: https://github.com/fema3832/carryover-win/actions/workflows/deploy.yml
+[release-shield]: https://img.shields.io/github/v/release/fema3832/carryover-win?include_prereleases&label=release&style=for-the-badge
+[release-url]: https://github.com/fema3832/carryover-win/releases
+[downloads-shield]: https://img.shields.io/github/downloads/fema3832/carryover-win/total?style=for-the-badge
 [platform-shield]: https://img.shields.io/badge/platform-Windows%2010%2F11-blue?style=for-the-badge
-[platform-url]: https://github.com/fema3832/windows-reinstall-helper
+[platform-url]: https://github.com/fema3832/carryover-win
 [rust-shield]: https://img.shields.io/badge/rust-stable-orange?style=for-the-badge&logo=rust
 [rust-url]: https://www.rust-lang.org/
