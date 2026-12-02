@@ -1839,13 +1839,11 @@ impl eframe::App for HelperApp {
                                     self.files[index].checked = checked;
                                 }
                             }
-                            ui.label(group_label);
-                            hint(ui.label(path_text), &all_paths);
                             if indices.len() > 1 {
                                 let open = self.expanded_configs.contains(key);
                                 if hint(
-                                    ui.small_button(if open { "-" } else { "+" }),
-                                    "Show or hide the folders of this app config.",
+                                    ui.selectable_label(open, group_label),
+                                    "Click to show or hide the folders of this app config.",
                                 )
                                 .clicked()
                                 {
@@ -1855,7 +1853,10 @@ impl eframe::App for HelperApp {
                                         self.expanded_configs.insert(key.clone());
                                     }
                                 }
+                            } else {
+                                ui.label(group_label);
                             }
+                            hint(ui.label(path_text), &all_paths);
                             if remove_button(ui) {
                                 remove_group = Some(slot);
                             }
