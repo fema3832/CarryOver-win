@@ -54,6 +54,16 @@ pub fn discover() -> ScanResult {
     push_dir(&mut files, "Codex config", under_home(&[".codex"]));
     push_dir(&mut files, "Gemini config", under_home(&[".gemini"]));
     push_dir(&mut files, "OpenCode data", under_home(&[".opencode"]));
+    push_dir(
+        &mut files,
+        "OpenCode sessions",
+        under_home(&[".local", "share", "opencode"]),
+    );
+    push_dir(
+        &mut files,
+        "OpenCode state",
+        under_home(&[".local", "state", "opencode"]),
+    );
     push_dir(&mut files, "Cline config", under_home(&[".cline"]));
     push_dir(&mut files, "Continue config", under_home(&[".continue"]));
     push_dir(&mut files, "Cursor config", under_home(&[".cursor"]));

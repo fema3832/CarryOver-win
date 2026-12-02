@@ -1787,43 +1787,53 @@ fn store_app_files(
         if app.source != AppSource::Exe || !app.checked {
             continue;
         }
-        if let Some(saved) = app.app_files.as_ref().and_then(|files| files.saved.clone()) {
-            let stored = dir.join(&saved.rel_in_snapshot);
-            if stored.exists() {
-                util::remove_cache_dirs(&stored);
-                continue;
-            }
-        }
+        let saved_existing = app
+            .app_files
+            .as_ref()
+            .and_then(|files| files.saved.clone());
         let Some((source, is_dir)) = resolve_app_source(app) else {
-            notes.push(format!(
-                "{}: no install folder or exe on this PC; only the name is saved.",
-                app.name
-            ));
+            if saved_existing.is_some() {
+                notes.push(format!(
+                    "{}: source is missing; kept the existing snapshot copy.",
+                    app.name
+                ));
+            } else {
+                notes.push(format!(
+                    "{}: no install folder or exe on this PC; only the name is saved.",
+                    app.name
+                ));
+            }
             continue;
         };
-        let slug = slugify(&choice_name(&source));
-        let rel_dir = format!("apps/app-{index}-{slug}");
+        let (rel_in_snapshot, kind) = if let Some(saved) = &saved_existing {
+            (saved.rel_in_snapshot.clone(), saved.kind)
+        } else {
+            let slug = slugify(&choice_name(&source));
+            let rel_dir = format!("apps/app-{index}-{slug}");
+            if is_dir {
+                (rel_dir, SavedKind::Folder)
+            } else {
+                let name = source.file_name().unwrap_or_default();
+                (
+                    format!("{rel_dir}/{}", name.to_string_lossy()),
+                    SavedKind::File,
+                )
+            }
+        };
         done += 1;
         progress(
             0.03 + 0.30 * (done as f32 / total),
             &format!("Copying app {done}/{total_count}: {}", app.name),
         );
-        let (rel_in_snapshot, kind, outcome) = if is_dir {
-            let outcome = copy_tree_mode(&source, &dir.join(&rel_dir), Some(dir), mode)
-                .with_context(|| format!("copy {}", source.display()))?;
-            (rel_dir.clone(), SavedKind::Folder, outcome)
-        } else {
-            let name = source.file_name().unwrap_or_default();
-            let rel = format!("{rel_dir}/{}", name.to_string_lossy());
-            let outcome = copy_tree_mode(&source, &dir.join(&rel), Some(dir), mode)
-                .with_context(|| format!("copy {}", source.display()))?;
-            (rel, SavedKind::File, outcome)
-        };
+        let target = dir.join(&rel_in_snapshot);
+        let outcome = copy_tree_mode(&source, &target, Some(dir), mode)
+            .with_context(|| format!("copy {}", source.display()))?;
+        util::remove_cache_dirs(&target);
         notes.extend(partial_notes(&app.name, &outcome));
-        let installer = is_dir.then(|| find_installer(dir, &rel_dir)).flatten();
+        let installer = is_dir.then(|| find_installer(dir, &rel_in_snapshot)).flatten();
         let exe_path =
             app_exe_path(app).or_else(|| (!is_dir).then(|| source.to_string_lossy().into_owned()));
-        let bytes = util::dir_size(&dir.join(&rel_in_snapshot));
+        let bytes = util::dir_size(&target);
         let files = app.app_files.get_or_insert_with(AppFiles::default);
         files.saved = Some(SavedApp {
             rel_in_snapshot,
@@ -2226,10 +2236,19 @@ mod tests {
             .installer
             .as_deref()
             .is_some_and(|path| path.ends_with("setup.exe")));
-        let again =
-            store_app_files(&snapshot, &mut apps, CopyMode::Update, &|_, _| {})
-                .expect("store again");
-        assert!(again.is_empty());
+        let first_rel = saved.rel_in_snapshot.clone();
+        store_app_files(&snapshot, &mut apps, CopyMode::Update, &|_, _| {})
+            .expect("store again");
+        let again = apps[0]
+            .app_files
+            .as_ref()
+            .and_then(|files| files.saved.as_ref())
+            .expect("saved again");
+        assert_eq!(again.rel_in_snapshot, first_rel);
+        assert!(snapshot
+            .join(&again.rel_in_snapshot)
+            .join("app.exe")
+            .is_file());
         let _ = fs::remove_dir_all(&root);
     }
 }

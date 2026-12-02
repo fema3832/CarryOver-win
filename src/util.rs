@@ -61,6 +61,8 @@ const CACHE_DIRS: &[&str] = &[
     "shell_snapshots",
     "todos",
     "node_modules",
+    "repos",
+    "tool-output",
 ];
 
 static SEQUENTIAL_COPY: AtomicBool = AtomicBool::new(false);
