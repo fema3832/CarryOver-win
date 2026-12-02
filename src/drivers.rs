@@ -472,6 +472,65 @@ fn find_sdio(root: &Path) -> Option<PathBuf> {
         })
 }
 
+fn marker_matches(path: &Path, value: &str) -> bool {
+    fs::read_to_string(path)
+        .map(|text| text.trim() == value)
+        .unwrap_or(false)
+}
+
+fn write_check_time(path: &Path) -> Result<()> {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    fs::write(path, seconds.to_string()).context("write driver check marker")?;
+    Ok(())
+}
+
+fn marker_is_fresh(path: &Path, max_age_seconds: u64) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(checked_at) = text.trim().parse::<u64>() else {
+        return false;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    now.saturating_sub(checked_at) < max_age_seconds
+}
+
+fn contains_file_named(root: &Path, name: &str) -> bool {
+    root.is_dir()
+        && walkdir::WalkDir::new(root)
+            .max_depth(6)
+            .into_iter()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                entry.file_type().is_file()
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|value| value.eq_ignore_ascii_case(name))
+            })
+}
+
+fn contains_extension(root: &Path, extension: &str) -> bool {
+    root.is_dir()
+        && walkdir::WalkDir::new(root)
+            .into_iter()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                entry.file_type().is_file()
+                    && entry
+                        .path()
+                        .extension()
+                        .and_then(|value| value.to_str())
+                        .is_some_and(|value| value.eq_ignore_ascii_case(extension))
+            })
+}
+
 fn find_sdio_download(root: &Path) -> Option<PathBuf> {
     let no_torrent = walkdir::WalkDir::new(root)
         .max_depth(4)
@@ -598,6 +657,13 @@ fn prepare_sdio_offline(
     let logs = sdio_dir.join("logs");
     fs::create_dir_all(&drivers)?;
     fs::create_dir_all(&logs)?;
+    let check_marker = sdio_dir.join(".carryover-checked");
+    if contains_extension(&drivers, "7z")
+        && marker_is_fresh(&check_marker, 7 * 24 * 60 * 60)
+    {
+        log.line("Offline drivers: SDIO packs were checked recently; skipping download.");
+        return Ok(());
+    }
     let script = std::env::temp_dir().join("carryover-sdio-prepare.txt");
     let script_text = format!(
         "verbose 384\nlogging on\nlogdir {}\ndrpdir {}\nindexdir {}\nenableinstall off\ninit\nget indexes\ninit\nselect missing better\nget driverpacks selected\nend\n",
@@ -621,6 +687,9 @@ fn prepare_sdio_offline(
         log.line(captured.stderr.trim());
     }
     apply_sdio_packs(&sdio_dir, &drivers, log, progress)?;
+    if contains_extension(&drivers, "7z") {
+        let _ = write_check_time(&check_marker);
+    }
     log.line(&format!("Driver packs are in {}", drivers.display()));
     if let Some(newest) = newest_file(&logs) {
         if let Ok(text) = fs::read_to_string(&newest) {
@@ -668,19 +737,66 @@ pub fn install_offline_sdio(target: &Path, log: &mut LogFile) -> Result<()> {
 }
 
 fn prepare_nvidia(target: &Path, log: &mut LogFile, progress: &dyn Fn(f32, &str)) -> Result<()> {
-    let Some(name) = nvidia_gpu_name()? else {
-        return Ok(());
+    let extracted = target.join("nvidia");
+    let has_setup = contains_file_named(&extracted, "setup.exe");
+    let marker = extracted.join(".carryover-url");
+    let keep_existing = |log: &mut LogFile, error: &anyhow::Error| {
+        log.line(&format!(
+            "Offline drivers: NVIDIA update check failed; keeping the existing driver ({error:#})."
+        ));
     };
-    let Some((psid, pfid)) = lookup_gpu(&name)? else {
-        return Ok(());
+    let name = match nvidia_gpu_name() {
+        Ok(Some(name)) => name,
+        Ok(None) => return Ok(()),
+        Err(error) => {
+            if has_setup {
+                keep_existing(log, &error);
+                return Ok(());
+            }
+            return Err(error);
+        }
     };
+    let ids = match lookup_gpu(&name) {
+        Ok(Some(ids)) => ids,
+        Ok(None) => {
+            log.line(&format!("NVIDIA list has no entry for {name}."));
+            return Ok(());
+        }
+        Err(error) => {
+            if has_setup {
+                keep_existing(log, &error);
+                return Ok(());
+            }
+            return Err(error);
+        }
+    };
+    let (psid, pfid) = ids;
     let build = windows_build().unwrap_or(22000);
     let url = format!(
         "https://gfwsl.geforce.com/services_toolkit/services/com/nvidia/services/AjaxDriverService.php?func=DriverManualLookup&psid={psid}&pfid={pfid}&osID={}&languageCode=1033&beta=0&isWHQL=1&dltype=-1&dch=1&upCRD=0&qnf=0&sort1=0&numberOfResults=1",
         nvidia_os_id(build)
     );
-    let body = http_text(&url)?;
-    let info: NvResponse = serde_json::from_str(&body).context("parse NVIDIA driver lookup")?;
+    let body = match http_text(&url) {
+        Ok(body) => body,
+        Err(error) => {
+            if has_setup {
+                keep_existing(log, &error);
+                return Ok(());
+            }
+            return Err(error);
+        }
+    };
+    let info: NvResponse = match serde_json::from_str(&body) {
+        Ok(info) => info,
+        Err(error) => {
+            let error = anyhow::Error::new(error).context("parse NVIDIA driver lookup");
+            if has_setup {
+                keep_existing(log, &error);
+                return Ok(());
+            }
+            return Err(error);
+        }
+    };
     let Some(download_url) = info
         .ids
         .first()
@@ -690,13 +806,16 @@ fn prepare_nvidia(target: &Path, log: &mut LogFile, progress: &dyn Fn(f32, &str)
         log.line("Offline drivers: NVIDIA lookup returned no download url.");
         return Ok(());
     };
+    if has_setup && marker_matches(&marker, download_url) {
+        log.line("Offline drivers: NVIDIA is up to date; skipping download.");
+        return Ok(());
+    }
     progress(0.65, "Downloading NVIDIA driver");
     log.line("Offline drivers: downloading the clean NVIDIA driver.");
     let package = target.join("nvidia.exe");
     util::download(download_url, &package)?;
     progress(0.70, "Extracting NVIDIA driver");
     let seven = ensure_7zr(target)?;
-    let extracted = target.join("nvidia");
     let _ = fs::remove_dir_all(&extracted);
     let captured = util::run(
         &seven.to_string_lossy(),
@@ -713,6 +832,7 @@ fn prepare_nvidia(target: &Path, log: &mut LogFile, progress: &dyn Fn(f32, &str)
         anyhow::bail!("7zr extract failed: {}", captured.stderr.trim());
     }
     strip_nvidia_tree(&extracted)?;
+    let _ = fs::write(&marker, download_url);
     log.line("Offline drivers: clean NVIDIA driver prepared.");
     Ok(())
 }
@@ -731,22 +851,40 @@ fn prepare_lenovo(target: &Path, log: &mut LogFile, progress: &dyn Fn(f32, &str)
         ));
         return Ok(());
     };
-    let catalog = http_text("https://download.lenovo.com/cdrt/td/catalogv2.xml")?;
+    let dir = target.join("lenovo");
+    let has_pack = contains_extension(&dir, "inf");
+    let marker = dir.join(".carryover-url");
+    let catalog = match http_text("https://download.lenovo.com/cdrt/td/catalogv2.xml") {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            if has_pack {
+                log.line(&format!(
+                    "Offline drivers: Lenovo update check failed; keeping the existing pack ({error:#})."
+                ));
+                return Ok(());
+            }
+            return Err(error);
+        }
+    };
     let Some(url) = newest_sccm_url(&catalog, &machine) else {
         log.line(&format!(
             "Offline drivers: no Lenovo SCCM pack for {machine}; SDIO covers it."
         ));
         return Ok(());
     };
+    if has_pack && marker_matches(&marker, &url) {
+        log.line("Offline drivers: Lenovo pack is up to date; skipping download.");
+        return Ok(());
+    }
     progress(0.72, "Downloading Lenovo driver pack");
     log.line("Offline drivers: downloading the Lenovo driver pack.");
     let exe = target.join("lenovo_pack.exe");
     util::download(&url, &exe)?;
-    let dir = target.join("lenovo");
     fs::create_dir_all(&dir)?;
     let args = format!(r#"/VERYSILENT /DIR="{}" /EXTRACT=YES"#, dir.display());
     let _ = util::run(&exe.to_string_lossy(), &[&args]);
     let _ = fs::remove_file(&exe);
+    let _ = fs::write(&marker, &url);
     log.line("Offline drivers: Lenovo driver pack prepared.");
     Ok(())
 }

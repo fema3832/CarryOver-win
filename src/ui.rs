@@ -1487,21 +1487,26 @@ impl eframe::App for HelperApp {
                     {
                         self.confirm = Some(ConfirmAction::Save);
                     }
-                    let undo_enabled = !self.undo_stack.is_empty();
-                    if ui
-                        .add_enabled(undo_enabled, egui::Button::new("Undo"))
-                        .clicked()
-                    {
-                        self.undo();
-                    }
-                    let redo_enabled = !self.redo_stack.is_empty();
-                    if ui
-                        .add_enabled(redo_enabled, egui::Button::new("Redo"))
-                        .clicked()
-                    {
-                        self.redo();
-                    }
                 });
+                ui.with_layout(
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        let redo_enabled = self.busy.is_none() && !self.redo_stack.is_empty();
+                        if ui
+                            .add_enabled(redo_enabled, egui::Button::new("Redo"))
+                            .clicked()
+                        {
+                            self.redo();
+                        }
+                        let undo_enabled = self.busy.is_none() && !self.undo_stack.is_empty();
+                        if ui
+                            .add_enabled(undo_enabled, egui::Button::new("Undo"))
+                            .clicked()
+                        {
+                            self.undo();
+                        }
+                    },
+                );
             });
             ui.horizontal(|ui| {
                 hint(
