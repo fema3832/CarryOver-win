@@ -1,5 +1,5 @@
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -263,6 +263,7 @@ struct HelperApp {
     drivers: DriverMode,
     apps: Vec<AppEntry>,
     files: Vec<FileChoice>,
+    expanded_configs: HashSet<String>,
     standard_folders: Vec<FileChoice>,
     standard_sizes: Arc<Mutex<HashMap<PathBuf, u64>>>,
     extensions: Vec<ExtensionChoice>,
@@ -332,6 +333,7 @@ impl HelperApp {
             drivers: DriverMode::default(),
             apps: Vec::new(),
             files: Vec::new(),
+            expanded_configs: HashSet::new(),
             standard_folders,
             standard_sizes,
             extensions: Vec::new(),
@@ -1777,22 +1779,26 @@ impl eframe::App for HelperApp {
                             });
                         }
                     });
-                    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+                    let mut groups: Vec<(String, String, Vec<usize>)> = Vec::new();
                     let mut app_slots: HashMap<String, usize> = HashMap::new();
                     for (index, choice) in self.files.iter().enumerate() {
                         if let Some(app) = &choice.app {
                             if let Some(&slot) = app_slots.get(app) {
-                                groups[slot].1.push(index);
+                                groups[slot].2.push(index);
                             } else {
                                 app_slots.insert(app.clone(), groups.len());
-                                groups.push((choice.label.clone(), vec![index]));
+                                groups.push((app.clone(), choice.label.clone(), vec![index]));
                             }
                         } else {
-                            groups.push((choice.label.clone(), vec![index]));
+                            groups.push((
+                                format!("row-{index}"),
+                                choice.label.clone(),
+                                vec![index],
+                            ));
                         }
                     }
                     let mut remove_group = None;
-                    for (slot, (label, indices)) in groups.iter().enumerate() {
+                    for (slot, (key, label, indices)) in groups.iter().enumerate() {
                         let total_bytes: u64 =
                             indices.iter().map(|&index| self.files[index].bytes).sum();
                         let group_label = if indices.len() > 1 {
@@ -1817,6 +1823,16 @@ impl eframe::App for HelperApp {
                         let all_paths = paths.join("\n");
                         let mut checked = indices.iter().any(|&index| self.files[index].checked);
                         ui.horizontal(|ui| {
+                            if indices.len() > 1 {
+                                let open = self.expanded_configs.contains(key);
+                                if ui.small_button(if open { "▾" } else { "▸" }).clicked() {
+                                    if open {
+                                        self.expanded_configs.remove(key);
+                                    } else {
+                                        self.expanded_configs.insert(key.clone());
+                                    }
+                                }
+                            }
                             if hint(
                                 ui.checkbox(&mut checked, ""),
                                 "Include every folder of this app config in the snapshot.",
@@ -1833,9 +1849,22 @@ impl eframe::App for HelperApp {
                                 remove_group = Some(slot);
                             }
                         });
+                        if indices.len() > 1 && self.expanded_configs.contains(key) {
+                            for &index in indices {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(26.0);
+                                    let choice = &self.files[index];
+                                    let path = choice.source.display().to_string();
+                                    let mark = if choice.checked { "[x]" } else { "[ ]" };
+                                    ui.label(mark);
+                                    ui.label(path);
+                                    ui.label(format_bytes(choice.bytes));
+                                });
+                            }
+                        }
                     }
                     if let Some(slot) = remove_group {
-                        let mut indices = groups[slot].1.clone();
+                        let mut indices = groups[slot].2.clone();
                         indices.sort_unstable();
                         for &index in indices.iter().rev() {
                             self.files.remove(index);
