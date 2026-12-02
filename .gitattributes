@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Vendored embedded scripts: keep them out of GitHub language statistics.
+assets/** linguist-vendored
+
