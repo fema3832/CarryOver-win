@@ -692,6 +692,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "carryover"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "eframe",
+ "egui",
+ "regex",
+ "reqwest",
+ "rfd",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "walkdir",
+ "windows 0.61.3",
+ "winreg",
+ "winres",
+ "zip",
+]
+
+[[package]]
 name = "cc"
 version = "1.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3049,28 +3071,6 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
-
-[[package]]
-name = "reinstall-helper"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "clap",
- "eframe",
- "egui",
- "regex",
- "reqwest",
- "rfd",
- "roxmltree",
- "serde",
- "serde_json",
- "walkdir",
- "windows 0.61.3",
- "winreg",
- "winres",
- "zip",
-]
 
 [[package]]
 name = "renderdoc-sys"

@@ -569,7 +569,7 @@ mod tests {
     fn reads_relative_firefox_profiles() {
         let ini = "[Profile0]\nName=default\nIsRelative=1\nPath=Profiles/abc.default\n";
         let root =
-            std::env::temp_dir().join(format!("reinstall-helper-test-{}", std::process::id()));
+            std::env::temp_dir().join(format!("carryover-test-{}", std::process::id()));
         let profile = root.join("Profiles").join("abc.default");
         std::fs::create_dir_all(&profile).unwrap();
         let found = firefox_profile_dirs(&root, ini);

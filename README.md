@@ -1,4 +1,4 @@
-# Reinstall helper
+# CarryOver
 
 One Windows app (Rust + egui). **Save** on the PC you are about to wipe. **Restore** on the fresh Windows.
 
@@ -26,12 +26,12 @@ Optional extras:
 - Debloat: None, Curated (configurable tweaks and optional bloat-app removal), or Win11Debloat.
 - Drivers: Online or Offline (this PC only).
 
-The snapshot stores `manifest.json`, `apps/`, `files/`, `bookmark/`, `profile/`, `startup/`, `tasks/`, `scripts/`, `drivers/`, `privacy-script.bat`, `restore.cmd`, and `reinstall-helper.exe`.
+The snapshot stores `manifest.json`, `apps/`, `files/`, `bookmark/`, `profile/`, `startup/`, `tasks/`, `scripts/`, `drivers/`, `privacy-script.bat`, `restore.cmd`, and `carryover.exe`.
 
 ## Restore
 
 ```text
-reinstall-helper.exe restore --snapshot <folder>
+carryover.exe restore --snapshot <folder>
 ```
 
 After Windows is back, run `restore.cmd` in the snapshot folder. It asks for administrator once, may ask once which saved folders to copy back, then continues unattended. The log is `restore.log`.
@@ -62,7 +62,7 @@ cargo clippy --all-targets -- -D warnings
 cargo build --release
 ```
 
-The executable is `target\release\reinstall-helper.exe`.
+The executable is `target\release\carryover.exe`.
 
 ## Notes
 

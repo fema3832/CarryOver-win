@@ -272,7 +272,7 @@ pub fn download(url: &str, dest: &Path) -> Result<()> {
         fs::create_dir_all(parent)?;
     }
     let client = reqwest::blocking::Client::builder()
-        .user_agent("reinstall-helper")
+        .user_agent("carryover")
         .connect_timeout(std::time::Duration::from_secs(30))
         .timeout(std::time::Duration::from_secs(60 * 30))
         .build()

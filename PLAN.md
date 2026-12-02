@@ -18,7 +18,7 @@ Config discovery:
 
 Files list semantics: every listed folder is saved. The checkbox is "also restore"; unchecked means save only. Standard folders (Desktop, Documents, Downloads, Music, Pictures, Videos) live in the Add-folders section and are always saved. Cache folders are stripped on each save.
 
-The snapshot stores `manifest.json`, the checked folders, `privacy-script.bat`, `reinstall-helper.exe`, and `restore.cmd`. Paths under the user profile are stored relative to the current user so a new profile name still resolves.
+The snapshot stores `manifest.json`, the checked folders, `privacy-script.bat`, `carryover.exe`, and `restore.cmd`. Paths under the user profile are stored relative to the current user so a new profile name still resolves.
 
 Privacy: the embedded privacy.sexy script is written at Save. The revert script is a Save-time action for the current PC only and is not stored.
 

@@ -1,5 +1,5 @@
 [package]
-name = "reinstall-helper"
+name = "carryover"
 version = "0.1.0"
 edition = "2021"
 description = "Save a Windows setup and restore it unattended after a reinstall."

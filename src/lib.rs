@@ -16,8 +16,8 @@ use clap::{Parser, Subcommand};
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "reinstall-helper",
-    about = "Save a Windows setup and restore it after a reinstall."
+    name = "carryover",
+    about = "Carry your Windows setup over to a fresh install."
 )]
 struct Cli {
     #[command(subcommand)]

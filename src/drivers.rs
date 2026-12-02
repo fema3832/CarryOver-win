@@ -595,7 +595,7 @@ fn prepare_sdio_offline(
     let logs = sdio_dir.join("logs");
     fs::create_dir_all(&drivers)?;
     fs::create_dir_all(&logs)?;
-    let script = std::env::temp_dir().join("reinstall-helper-sdio-prepare.txt");
+    let script = std::env::temp_dir().join("carryover-sdio-prepare.txt");
     let script_text = format!(
         "verbose 384\nlogging on\nlogdir {}\ndrpdir {}\nindexdir {}\nenableinstall off\ninit\nget indexes\ninit\nselect missing better\nget driverpacks selected\nend\n",
         logs.display(),
@@ -647,7 +647,7 @@ pub fn install_offline_sdio(target: &Path, log: &mut LogFile) -> Result<()> {
     let Some(dir) = exe.parent() else {
         return Ok(());
     };
-    let script = std::env::temp_dir().join("reinstall-helper-sdio-install.txt");
+    let script = std::env::temp_dir().join("carryover-sdio-install.txt");
     fs::write(
         &script,
         "logging on\ninit\nselect missing better\ninstall\nend\n",
@@ -843,7 +843,7 @@ fn windows_build() -> Option<u32> {
 
 fn http_text(url: &str) -> Result<String> {
     let client = reqwest::blocking::Client::builder()
-        .user_agent("reinstall-helper")
+        .user_agent("carryover")
         .timeout(std::time::Duration::from_secs(60))
         .build()
         .context("http client")?;

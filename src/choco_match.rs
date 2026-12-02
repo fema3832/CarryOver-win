@@ -122,7 +122,7 @@ pub fn lookup_choco(name: &str) -> Result<Option<String>> {
     let url =
         format!("https://community.chocolatey.org/api/v2/Search()?searchTerm='{query}'&%24top=8");
     let client = reqwest::blocking::Client::builder()
-        .user_agent("reinstall-helper")
+        .user_agent("carryover")
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .context("http client")?;
@@ -140,7 +140,7 @@ pub fn lookup_choco(name: &str) -> Result<Option<String>> {
 fn package_exists(id: &str) -> Result<bool> {
     let url = format!("https://community.chocolatey.org/api/v2/package/{id}");
     let client = reqwest::blocking::Client::builder()
-        .user_agent("reinstall-helper")
+        .user_agent("carryover")
         .timeout(std::time::Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::limited(5))
         .build()

@@ -1,6 +1,6 @@
 # Agents
 
-This is a Windows-only Rust binary, `reinstall-helper`. Save is an eframe window. Restore is `reinstall-helper restore --snapshot <folder>` and must stay unattended.
+This is a Windows-only Rust binary, `carryover`. Save is an eframe window. Restore is `carryover restore --snapshot <folder>` and must stay unattended.
 
 ## Build and test
 
@@ -10,7 +10,7 @@ cargo clippy --all-targets -- -D warnings
 cargo build --release
 ```
 
-Run the window with `cargo run --release`. Restore is `reinstall-helper.exe restore --snapshot <folder>`.
+Run the window with `cargo run --release`. Restore is `carryover.exe restore --snapshot <folder>`.
 
 ## Rules
 

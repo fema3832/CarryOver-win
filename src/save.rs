@@ -1030,7 +1030,7 @@ fn copy_file_into(source: &Path, dir: &Path) -> Result<()> {
 }
 
 fn download_oosu(progress: &dyn Fn(f32, &str)) -> Option<PathBuf> {
-    let cache = util::env_path("LOCALAPPDATA").map(|path| path.join("reinstall-helper").join("cache"))?;
+    let cache = util::env_path("LOCALAPPDATA").map(|path| path.join("carryover").join("cache"))?;
     let exe = cache.join("OOSU10.exe");
     if exe.is_file() && exe.metadata().map(|meta| meta.len() > 1_000_000).unwrap_or(false) {
         return Some(exe);
@@ -1058,7 +1058,7 @@ fn download_oosu(progress: &dyn Fn(f32, &str)) -> Option<PathBuf> {
 
 fn download_oosu_cfg(progress: &dyn Fn(f32, &str)) -> Option<PathBuf> {
     let cache = util::env_path("LOCALAPPDATA")?
-        .join("reinstall-helper")
+        .join("carryover")
         .join("cache");
     let cfg = cache.join("ooshutup10.cfg");
     if valid_oosu_cfg(&cfg) {
@@ -1412,9 +1412,9 @@ fn save_tasks(dir: &Path, selection: Option<&[TaskEntry]>) -> Result<Vec<String>
     if entries.is_empty() {
         return Ok(vec!["No scheduled tasks selected.".to_string()]);
     }
-    let list_path = std::env::temp_dir().join("reinstall-helper-task-list.json");
+    let list_path = std::env::temp_dir().join("carryover-task-list.json");
     fs::write(&list_path, serde_json::to_string(&entries)?)?;
-    let script_path = std::env::temp_dir().join("reinstall-helper-export-tasks.ps1");
+    let script_path = std::env::temp_dir().join("carryover-export-tasks.ps1");
     fs::write(&script_path, EXPORT_TASKS_SCRIPT).context("write task export script")?;
     let script = script_path.to_string_lossy().into_owned();
     let out = tasks.to_string_lossy().into_owned();
@@ -2012,9 +2012,9 @@ fn make_saved(label: &str, restore_to: &Path, rel: String, restore: bool) -> Sav
 
 fn copy_self(dir: &Path) -> Result<()> {
     let exe = std::env::current_exe().context("current exe")?;
-    let target = dir.join("reinstall-helper.exe");
+    let target = dir.join("carryover.exe");
     if exe != target {
-        fs::copy(&exe, &target).context("copy reinstall-helper.exe into the snapshot")?;
+        fs::copy(&exe, &target).context("copy carryover.exe into the snapshot")?;
     }
     Ok(())
 }
@@ -2045,13 +2045,13 @@ fn slugify(text: &str) -> String {
 const RESTORE_CMD: &str = r#"@echo off
 setlocal
 cd /d "%~dp0"
-if not exist "%~dp0reinstall-helper.exe" (
-  echo reinstall-helper.exe is missing next to this file.
+if not exist "%~dp0carryover.exe" (
+  echo carryover.exe is missing next to this file.
   exit /b 1
 )
 set "SNAP=%~dp0"
 if "%SNAP:~-1%"=="\" set "SNAP=%SNAP:~0,-1%"
-"%~dp0reinstall-helper.exe" restore --snapshot "%SNAP%"
+"%~dp0carryover.exe" restore --snapshot "%SNAP%"
 exit /b %ERRORLEVEL%
 "#;
 
@@ -2069,7 +2069,7 @@ mod tests {
     #[test]
     fn append_records_a_new_folder_and_skips_a_duplicate() {
         let root =
-            std::env::temp_dir().join(format!("reinstall-helper-folders-{}", std::process::id()));
+            std::env::temp_dir().join(format!("carryover-folders-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let snapshot = root.join("snapshot");
         let folder = root.join("notes");
@@ -2117,7 +2117,7 @@ mod tests {
     #[test]
     fn resave_updates_a_stored_folder_and_keeps_files_already_there() {
         let root =
-            std::env::temp_dir().join(format!("reinstall-helper-update-{}", std::process::id()));
+            std::env::temp_dir().join(format!("carryover-update-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let snapshot = root.join("snapshot");
         let folder = root.join("notes");
@@ -2164,7 +2164,7 @@ mod tests {
     #[test]
     fn synchronize_removes_a_file_that_left_the_original_folder() {
         let root = std::env::temp_dir().join(format!(
-            "reinstall-helper-sync-{}",
+            "carryover-sync-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);
@@ -2211,7 +2211,7 @@ mod tests {
     #[test]
     fn stores_an_exe_app_folder_and_finds_its_installer() {
         let root =
-            std::env::temp_dir().join(format!("reinstall-helper-app-{}", std::process::id()));
+            std::env::temp_dir().join(format!("carryover-app-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let snapshot = root.join("snapshot");
         let install = root.join("App");

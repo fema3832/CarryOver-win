@@ -121,7 +121,7 @@ fn winget_apps() -> Result<Vec<AppEntry>> {
     if !program_exists("winget") {
         anyhow::bail!("winget is not installed");
     }
-    let dir = std::env::temp_dir().join("reinstall-helper");
+    let dir = std::env::temp_dir().join("carryover");
     std::fs::create_dir_all(&dir)?;
     let out = dir.join("winget.json");
     let _ = std::fs::remove_file(&out);
@@ -923,7 +923,7 @@ mod tests {
     #[test]
     fn finds_install_folder_from_icon_and_uninstall() {
         let root =
-            std::env::temp_dir().join(format!("reinstall-helper-install-{}", std::process::id()));
+            std::env::temp_dir().join(format!("carryover-install-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let app_dir = root.join("MagicQ PC");
         std::fs::create_dir_all(&app_dir).expect("app dir");

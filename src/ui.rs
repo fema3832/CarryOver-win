@@ -192,7 +192,7 @@ pub fn launch() -> Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "Reinstall Helper",
+        "CarryOver",
         options,
         Box::new(|cc| {
             apply_dark_style(&cc.egui_ctx);
@@ -299,7 +299,7 @@ struct HelperApp {
 
 impl HelperApp {
     fn new() -> Self {
-        let default_dir = crate::util::user_dir("reinstall-snapshot")
+        let default_dir = crate::util::user_dir("carryover-snapshot")
             .map(|path| path.to_string_lossy().to_string())
             .unwrap_or_default();
         let standard_folders = standard_folders();
@@ -1241,7 +1241,7 @@ impl HelperApp {
     }
 
     fn run_privacy_revert(&mut self, flavor: PrivacyFlavor) {
-        let temp = std::env::temp_dir().join("reinstall-helper-privacy-revert.bat");
+        let temp = std::env::temp_dir().join("carryover-privacy-revert.bat");
         match save::write_privacy_revert(&temp, flavor) {
             Ok(true) => {
                 let path = temp.to_string_lossy().replace('\'', "''");
@@ -2111,7 +2111,7 @@ impl eframe::App for HelperApp {
                                 self.start_step(save::SaveStep::Drivers);
                             }
                         });
-                        ui.label("Restore steps: reinstall-helper.exe restore --snapshot <folder> --step apps|files|system|drivers|packages|privacy|extensions|bookmarks|profiles|settings|tweaks|scripts");
+                        ui.label("Restore steps: carryover.exe restore --snapshot <folder> --step apps|files|system|drivers|packages|privacy|extensions|bookmarks|profiles|settings|tweaks|scripts");
                     }
                 });
             });

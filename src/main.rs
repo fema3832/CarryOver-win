@@ -6,9 +6,9 @@ fn main() {
     if std::env::args().len() > 1 {
         attach_parent_console();
     }
-    if let Err(error) = reinstall_helper::run() {
+    if let Err(error) = carryover::run() {
         rfd::MessageDialog::new()
-            .set_title("Reinstall Helper")
+            .set_title("CarryOver")
             .set_description(format!("{error:#}"))
             .set_level(rfd::MessageLevel::Error)
             .show();
