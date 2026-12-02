@@ -40,8 +40,9 @@ pub fn load(dir: &Path) -> Result<LoadedSnapshot> {
     let path = dir.join("manifest.json");
     let text = fs::read_to_string(&path)
         .with_context(|| format!("no manifest.json in {}", dir.display()))?;
+    let text = util::strip_bom(&text);
     let manifest: Manifest =
-        serde_json::from_str(&text).with_context(|| format!("read {}", path.display()))?;
+        serde_json::from_str(text).with_context(|| format!("read {}", path.display()))?;
     let mut apps = manifest.apps;
     let notes = scan::collapse_duplicate_packages(&mut apps);
     let app_names: Vec<String> = apps.iter().map(|app| app.name.to_lowercase()).collect();
@@ -1222,7 +1223,7 @@ pub struct SavedStartup {
 pub fn saved_startup(dir: &Path) -> SavedStartup {
     let mut saved = SavedStartup::default();
     if let Ok(text) = fs::read_to_string(dir.join("startup").join("run.json")) {
-        saved.entries = serde_json::from_str(&text).unwrap_or_default();
+        saved.entries = serde_json::from_str(util::strip_bom(&text)).unwrap_or_default();
     }
     for folder in ["user", "machine"] {
         let Ok(entries) = fs::read_dir(dir.join("startup").join(folder)) else {
@@ -1456,10 +1457,11 @@ fn read_task_index(path: &Path) -> Vec<TaskEntry> {
     let Ok(text) = fs::read_to_string(path) else {
         return Vec::new();
     };
-    if let Ok(list) = serde_json::from_str::<Vec<TaskEntry>>(&text) {
+    let text = util::strip_bom(&text);
+    if let Ok(list) = serde_json::from_str::<Vec<TaskEntry>>(text) {
         return list;
     }
-    if let Ok(one) = serde_json::from_str::<TaskEntry>(&text) {
+    if let Ok(one) = serde_json::from_str::<TaskEntry>(text) {
         return vec![one];
     }
     Vec::new()
@@ -1540,8 +1542,9 @@ fn existing_manifest(dir: &Path) -> Result<Option<Manifest>> {
         return Ok(None);
     }
     let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    let text = util::strip_bom(&text);
     let manifest =
-        serde_json::from_str(&text).with_context(|| format!("read {}", path.display()))?;
+        serde_json::from_str(text).with_context(|| format!("read {}", path.display()))?;
     Ok(Some(manifest))
 }
 

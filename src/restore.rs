@@ -145,7 +145,7 @@ fn step(log: &mut LogFile, name: &str, action: impl FnOnce(&mut LogFile) -> Resu
 fn read_manifest(snapshot: &Path) -> Result<Manifest> {
     let path = snapshot.join("manifest.json");
     let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    serde_json::from_str(&text).context("parse manifest")
+    serde_json::from_str(util::strip_bom(&text)).context("parse manifest")
 }
 
 fn write_manifest(snapshot: &Path, manifest: &Manifest) -> Result<()> {
@@ -607,7 +607,8 @@ fn restore_startup(snapshot: &Path, log: &mut LogFile) -> Result<()> {
     let run_path = startup.join("run.json");
     if run_path.is_file() {
         let text = fs::read_to_string(&run_path)?;
-        let entries: Vec<StartupEntry> = serde_json::from_str(&text).unwrap_or_default();
+        let entries: Vec<StartupEntry> =
+            serde_json::from_str(util::strip_bom(&text)).unwrap_or_default();
         for entry in &entries {
             write_run_entry(entry, log);
         }
@@ -669,7 +670,8 @@ fn restore_tasks(snapshot: &Path, log: &mut LogFile) -> Result<()> {
         return Ok(());
     }
     let text = fs::read_to_string(&index)?;
-    let entries: Vec<TaskEntry> = serde_json::from_str(&text).unwrap_or_default();
+    let entries: Vec<TaskEntry> =
+        serde_json::from_str(util::strip_bom(&text)).unwrap_or_default();
     for entry in entries {
         let file = tasks.join(&entry.file);
         if !file.is_file() {

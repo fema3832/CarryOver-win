@@ -71,6 +71,10 @@ pub fn set_sequential_copy(value: bool) {
     SEQUENTIAL_COPY.store(value, Ordering::Relaxed);
 }
 
+pub fn strip_bom(text: &str) -> &str {
+    text.trim_start_matches('\u{feff}')
+}
+
 pub fn is_cache_dir(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
     CACHE_DIRS.contains(&lower.as_str())
