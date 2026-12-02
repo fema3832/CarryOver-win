@@ -381,6 +381,7 @@ impl HelperApp {
                         let (apps, added) = scan::merge_apps(&previous, scan.apps);
                         self.apps = apps;
                         self.files = merge_choices(std::mem::take(&mut self.files), scan.files);
+                        self.normalize_config_groups();
                         self.extensions =
                             merge_extensions(std::mem::take(&mut self.extensions), scan.extensions);
                         self.bookmarks =
@@ -532,6 +533,7 @@ impl HelperApp {
                 index += 1;
             }
         }
+        self.normalize_config_groups();
         self.extensions = loaded.extensions;
         self.bookmarks = loaded.bookmarks;
         self.profiles = loaded.profiles;
@@ -753,6 +755,23 @@ impl HelperApp {
         self.last_state = Some(self.capture_state());
         self.last_hash = Some(self.state_hash());
         self.log.push_str("Redo.\n");
+    }
+
+    fn normalize_config_groups(&mut self) {
+        let mut checked_by_app: HashMap<String, bool> = HashMap::new();
+        for choice in &self.files {
+            if let Some(app) = &choice.app {
+                let entry = checked_by_app.entry(app.clone()).or_insert(false);
+                *entry |= choice.checked;
+            }
+        }
+        for choice in &mut self.files {
+            if let Some(app) = &choice.app {
+                if let Some(checked) = checked_by_app.get(app) {
+                    choice.checked = *checked;
+                }
+            }
+        }
     }
 
     fn saved_bytes_estimate(&self) -> u64 {
@@ -1758,29 +1777,69 @@ impl eframe::App for HelperApp {
                             });
                         }
                     });
-                    let mut remove_file = None;
-                    for (index, choice) in self.files.iter_mut().enumerate() {
-                        let path = choice.source.display().to_string();
-                        let label = if choice.label == path {
-                            choice.label.clone()
+                    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+                    let mut app_slots: HashMap<String, usize> = HashMap::new();
+                    for (index, choice) in self.files.iter().enumerate() {
+                        if let Some(app) = &choice.app {
+                            if let Some(&slot) = app_slots.get(app) {
+                                groups[slot].1.push(index);
+                            } else {
+                                app_slots.insert(app.clone(), groups.len());
+                                groups.push((choice.label.clone(), vec![index]));
+                            }
                         } else {
-                            format!("{}  {path}", choice.label)
+                            groups.push((choice.label.clone(), vec![index]));
+                        }
+                    }
+                    let mut remove_group = None;
+                    for (slot, (label, indices)) in groups.iter().enumerate() {
+                        let total_bytes: u64 =
+                            indices.iter().map(|&index| self.files[index].bytes).sum();
+                        let group_label = if indices.len() > 1 {
+                            format!(
+                                "{label} ({} folders, {})",
+                                indices.len(),
+                                format_bytes(total_bytes)
+                            )
+                        } else {
+                            format!("{label} ({})", format_bytes(total_bytes))
                         };
+                        let paths: Vec<String> = indices
+                            .iter()
+                            .map(|&index| self.files[index].source.display().to_string())
+                            .collect();
+                        let first = paths.first().cloned().unwrap_or_default();
+                        let path_text = if paths.len() > 1 {
+                            format!("{first}  +{}", paths.len() - 1)
+                        } else {
+                            first
+                        };
+                        let all_paths = paths.join("\n");
+                        let mut checked = indices.iter().any(|&index| self.files[index].checked);
                         ui.horizontal(|ui| {
-                            hint(
-                                ui.checkbox(
-                                    &mut choice.checked,
-                                    format!("{label} ({})", format_bytes(choice.bytes)),
-                                ),
-                                "Include this folder in the snapshot.",
-                            );
+                            if hint(
+                                ui.checkbox(&mut checked, ""),
+                                "Include every folder of this app config in the snapshot.",
+                            )
+                            .changed()
+                            {
+                                for &index in indices {
+                                    self.files[index].checked = checked;
+                                }
+                            }
+                            ui.label(group_label);
+                            hint(ui.label(path_text), &all_paths);
                             if remove_button(ui) {
-                                remove_file = Some(index);
+                                remove_group = Some(slot);
                             }
                         });
                     }
-                    if let Some(index) = remove_file {
-                        self.files.remove(index);
+                    if let Some(slot) = remove_group {
+                        let mut indices = groups[slot].1.clone();
+                        indices.sort_unstable();
+                        for &index in indices.iter().rev() {
+                            self.files.remove(index);
+                        }
                     }
                     ui.separator();
                     hint(
