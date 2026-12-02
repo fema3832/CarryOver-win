@@ -1825,7 +1825,12 @@ impl eframe::App for HelperApp {
                         ui.horizontal(|ui| {
                             if indices.len() > 1 {
                                 let open = self.expanded_configs.contains(key);
-                                if ui.small_button(if open { "▾" } else { "▸" }).clicked() {
+                                if hint(
+                                    ui.small_button(if open { "-" } else { "+" }),
+                                    "Show or hide the folders of this app config.",
+                                )
+                                .clicked()
+                                {
                                     if open {
                                         self.expanded_configs.remove(key);
                                     } else {
