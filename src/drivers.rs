@@ -509,23 +509,17 @@ fn prepare_sdio_offline(
     fs::create_dir_all(&drivers)?;
     fs::create_dir_all(&logs)?;
     let script = std::env::temp_dir().join("reinstall-helper-sdio-prepare.txt");
-    fs::write(
-        &script,
-        "verbose 384\nlogging on\nenableinstall off\nactivetorrent 1\ncheckupdates\nget indexes\ninit\nselect missing better\nget driverpacks selected\nend\n",
-    )?;
+    let script_text = format!(
+        "verbose 384\nlogging on\nlogdir {}\ndrpdir {}\nindexdir {}\nenableinstall off\ninit\nactivetorrent 1\ncheckupdates\nget indexes\ninit\nselect missing better\nget driverpacks selected\nend\n",
+        logs.display(),
+        drivers.display(),
+        indexes.display()
+    );
+    fs::write(&script, script_text)?;
     progress(0.80, "SDIO: downloading this PC's driver packs (accept UAC)");
     log.line("Offline drivers: SDIO is downloading this PC's driver packs. Accept the UAC prompt.");
     let arg = format!("-script:{}", script.display());
-    let drp_arg = format!("-drp_dir:{}", drivers.display());
-    let idx_arg = format!("-index_dir:{}", indexes.display());
-    let log_arg = format!("-log_dir:{}", logs.display());
-    let args = [
-        arg.as_str(),
-        "-nogui",
-        drp_arg.as_str(),
-        idx_arg.as_str(),
-        log_arg.as_str(),
-    ];
+    let args = [arg.as_str()];
     let captured = if util::is_admin() {
         run_in(&sdio_dir, &exe.to_string_lossy(), &args)?
     } else {
@@ -572,11 +566,7 @@ pub fn install_offline_sdio(target: &Path, log: &mut LogFile) -> Result<()> {
     )?;
     log.line("SDIO is installing the prepared driver packs offline.");
     let arg = format!("-script:{}", script.display());
-    let captured = run_in(
-        dir,
-        &exe.to_string_lossy(),
-        &[arg.as_str(), "-nogui", "-autoclose"],
-    )?;
+    let captured = run_in(dir, &exe.to_string_lossy(), &[arg.as_str()])?;
     let _ = fs::remove_file(&script);
     log.line(captured.stdout.trim());
     if !captured.stderr.trim().is_empty() {
