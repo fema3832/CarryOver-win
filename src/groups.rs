@@ -76,6 +76,7 @@ pub fn discover() -> ScanResult {
         under_home(&[".config", "openchamber"]),
     );
 
+    discover_agents(&mut files);
     let extensions = editor_sets();
     let (bookmarks, browser_profiles) = browsers();
     if bookmarks.is_empty() {
@@ -174,6 +175,79 @@ fn app_config_keys(app: &AppEntry) -> HashSet<String> {
         }
     }
     keys
+}
+
+const AGENT_NAMES: &[&str] = &[
+    "agent",
+    "claude",
+    "codex",
+    "gemini",
+    "qwen",
+    "cursor",
+    "cline",
+    "continue",
+    "aider",
+    "hermes",
+    "copilot",
+    "windsurf",
+    "codeium",
+    "roo",
+    "opencode",
+    "kiro",
+    "trae",
+    "junie",
+    "devin",
+    "twinny",
+    "caveman",
+    "aislop",
+    "ui-craft",
+    "openchamber",
+];
+
+const AGENT_SKIP: &[&str] = &["ollama", "lmstudio", "node_modules", "models"];
+
+fn discover_agents(files: &mut Vec<FileChoice>) {
+    let Some(home) = util::env_path("USERPROFILE") else {
+        return;
+    };
+    let roots = [
+        (home.clone(), ""),
+        (home.join(".config"), " config"),
+        (home.join(".local").join("share"), " data"),
+        (home.join(".local").join("state"), " state"),
+    ];
+    for (root, suffix) in roots {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let lower = name.to_ascii_lowercase();
+            if AGENT_SKIP.iter().any(|skip| lower == *skip) {
+                continue;
+            }
+            if !AGENT_NAMES.iter().any(|key| lower.contains(key)) {
+                continue;
+            }
+            if files.iter().any(|existing| existing.source == path) {
+                continue;
+            }
+            files.push(choice(format!("{name}{suffix}"), path));
+        }
+    }
+    for (label, name) in [
+        ("Claude settings", ".claude.json"),
+        ("Aider config", ".aider.conf.yml"),
+    ] {
+        let path = home.join(name);
+        if path.is_file() && !files.iter().any(|existing| existing.source == path) {
+            files.push(choice(label, path));
+        }
+    }
 }
 
 fn push_dir(files: &mut Vec<FileChoice>, label: &str, path: Option<PathBuf>) {

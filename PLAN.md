@@ -13,7 +13,7 @@ Exe apps save their install folder (or the exe alone) into `apps/`, with the ins
 Config discovery:
 
 - Hand-picked groups: Clink, PowerShell profiles, Oh My Posh theme, ShareX, FileZilla, Ferdium, SSH keys, git config and gitignore.
-- AI/dev groups: OpenCode (`.config/opencode`, `~/.opencode`), `.agents/skills`, Claude, Codex, Gemini, Cline, Continue, Cursor, Twinny, caveman, aislop, OpenChamber.
+- AI/dev groups: explicit entries for OpenCode (config, data, sessions, state), `.agents/skills`, Claude/Codex/Gemini, Cline/Continue/Cursor/Twinny/caveman/aislop/OpenChamber, plus a generic scan of home, `.config`, `.local/share` and `.local/state` for agent-like folders (Claude Code, Hermes, Qwen, Copilot, Windsurf, Kiro, Trae, Junie, etc.). Model caches (`.ollama`, `.lmstudio`) are skipped.
 - Generic app configs: folders under AppData/LocalAppData/ProgramData matched to installed apps.
 - Cache-only folders are excluded from discovery, copy, sizes, and old snapshots. Known examples: `Cache`, `Code Cache`, `GPUCache`, `ShaderCache`, `htmlcache`, `logs`, `Crashpad`, `Service Worker`, `workspaceStorage`, `History`, `node_modules`.
 
