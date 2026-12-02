@@ -254,6 +254,22 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CursorScheme {
+    /// Active scheme name from the default value of HKCU\Control Panel\Cursors.
+    #[serde(default)]
+    pub name: String,
+    /// Cursor role name -> original file path.
+    #[serde(default)]
+    pub values: Vec<(String, String)>,
+    /// Comma-separated scheme value from the Schemes key.
+    #[serde(default)]
+    pub scheme_value: String,
+    /// Original file path -> path inside look/cursors.
+    #[serde(default)]
+    pub files: Vec<(String, String)>,
+}
+
 #[derive(Debug, Clone)]
 pub struct FileChoice {
     pub label: String,

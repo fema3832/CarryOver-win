@@ -7,8 +7,8 @@ use anyhow::{Context, Result};
 
 use crate::drivers;
 use crate::model::{
-    AppEntry, AppSource, DriverMode, LookSettings, Manifest, PrivacyFlavor, SavedKind, SavedPath,
-    StartupEntry, SystemChoice, TaskEntry, TweakSelection,
+    AppEntry, AppSource, CursorScheme, DriverMode, LookSettings, Manifest, PrivacyFlavor,
+    SavedKind, SavedPath, StartupEntry, SystemChoice, TaskEntry, TweakSelection,
 };
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use winreg::RegKey;
@@ -77,6 +77,9 @@ pub fn restore(snapshot: &Path, folders_chosen: bool) -> Result<()> {
     step(&mut log, "settings", |log| {
         apply_look(&snapshot, manifest.look.as_ref(), log)
     });
+    step(&mut log, "cursors", |log| {
+        restore_cursor_scheme(&snapshot, log)
+    });
     step(&mut log, "tweaks", |log| {
         apply_tweaks(&manifest.tweaks, log)
     });
@@ -108,6 +111,7 @@ pub fn restore_step(snapshot: &Path, step: &str) -> Result<()> {
         "profiles" => restore_paths(&snapshot, &manifest.browser_profiles, &mut log)?,
         "extensions" => install_extensions(&manifest, &mut log)?,
         "settings" => apply_look(&snapshot, manifest.look.as_ref(), &mut log)?,
+        "cursors" => restore_cursor_scheme(&snapshot, &mut log)?,
         "tweaks" => apply_tweaks(&manifest.tweaks, &mut log)?,
         "scripts" => run_scripts(&snapshot, &mut log)?,
         "system" => restore_system(&snapshot, &manifest.system, &mut log)?,
@@ -1100,6 +1104,54 @@ fn run_script(snapshot: &Path, script: &Path) -> Result<(i32, String, String)> {
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
     ))
+}
+
+fn restore_cursor_scheme(snapshot: &Path, log: &mut LogFile) -> Result<()> {
+    let base = snapshot.join("look").join("cursors");
+    let path = base.join("scheme.json");
+    if !path.is_file() {
+        return Ok(());
+    }
+    let text = fs::read_to_string(&path)?;
+    let scheme: CursorScheme = serde_json::from_str(util::strip_bom(&text))
+        .with_context(|| format!("read {}", path.display()))?;
+    let mut copied = 0;
+    for (original, rel) in &scheme.files {
+        let source = base.join(rel);
+        let destination = Path::new(original);
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        match fs::copy(&source, destination) {
+            Ok(_) => copied += 1,
+            Err(error) => log.line(&format!(
+                "Cursor file {} failed: {error}",
+                destination.display()
+            )),
+        }
+    }
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (key, _) = hkcu.create_subkey(r"Control Panel\Cursors")?;
+    for (role, value) in &scheme.values {
+        key.set_value(role.as_str(), value)?;
+    }
+    if !scheme.name.is_empty() {
+        key.set_value("", &scheme.name)?;
+        if !scheme.scheme_value.is_empty() {
+            let (schemes, _) = hkcu.create_subkey(r"Control Panel\Cursors\Schemes")?;
+            schemes.set_value(scheme.name.as_str(), &scheme.scheme_value)?;
+        }
+    }
+    let _ = util::run("RUNDLL32.EXE", &["user32.dll,UpdatePerUserSystemParameters"]);
+    log.line(&format!(
+        "Restored the cursor scheme {} ({copied} files).",
+        if scheme.name.is_empty() {
+            "active"
+        } else {
+            scheme.name.as_str()
+        }
+    ));
+    Ok(())
 }
 
 fn apply_look(snapshot: &Path, look: Option<&LookSettings>, log: &mut LogFile) -> Result<()> {

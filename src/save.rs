@@ -5,8 +5,9 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 
 use crate::model::{
-    classify_path, format_bytes, AppEntry, AppFiles, AppSource, DebloatChoice, DriverMode,
-    ExtensionChoice, ExtensionSet, FileChoice, LookSettings, Manifest, PrivacyFlavor, SavedApp,
+    classify_path, format_bytes, AppEntry, AppFiles, AppSource, CursorScheme, DebloatChoice,
+    DriverMode, ExtensionChoice, ExtensionSet, FileChoice, LookSettings, Manifest, PrivacyFlavor,
+    SavedApp,
     SavedKind, SavedPath, StartupEntry, SystemChoice, TaskEntry, TweakSelection, MANIFEST_VERSION,
 };
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
@@ -281,6 +282,7 @@ pub fn save(request: &SaveRequest, progress: &dyn Fn(f32, &str)) -> Result<SaveO
             specs: set.specs.clone(),
         })
         .collect();
+    notes.extend(save_cursor_scheme(dir)?);
 
     progress(0.6, "Files saved");
     if request.privacy != PrivacyFlavor::None {
@@ -473,6 +475,7 @@ pub fn run_step(
                 notes.extend(warnings);
                 manifest.look = Some(look);
             }
+            notes.extend(save_cursor_scheme(dir)?);
         }
         SaveStep::System => {
             notes.extend(save_system(
@@ -2019,6 +2022,91 @@ fn store_look(dir: &Path, look: &LookSettings) -> Result<(LookSettings, Vec<Stri
         }
     }
     Ok((stored, notes))
+}
+
+fn save_cursor_scheme(dir: &Path) -> Result<Vec<String>> {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let Ok(key) = hkcu.open_subkey(r"Control Panel\Cursors") else {
+        return Ok(Vec::new());
+    };
+    let name = key.get_value::<String, _>("").unwrap_or_default();
+    let roles = [
+        "Arrow",
+        "Help",
+        "AppStarting",
+        "Wait",
+        "Crosshair",
+        "IBeam",
+        "NWPen",
+        "No",
+        "SizeNS",
+        "SizeWE",
+        "SizeNWSE",
+        "SizeNESW",
+        "SizeAll",
+        "UpArrow",
+        "Hand",
+        "Pin",
+        "Person",
+    ];
+    let mut values = Vec::new();
+    let mut paths: Vec<String> = Vec::new();
+    for role in roles {
+        if let Ok(value) = key.get_value::<String, _>(role) {
+            if !value.trim().is_empty() {
+                values.push((role.to_string(), value.clone()));
+                if !paths.contains(&value) {
+                    paths.push(value);
+                }
+            }
+        }
+    }
+    if values.is_empty() {
+        return Ok(Vec::new());
+    }
+    let scheme_value = hkcu
+        .open_subkey(r"Control Panel\Cursors\Schemes")
+        .ok()
+        .and_then(|schemes| schemes.get_value::<String, _>(&name).ok())
+        .unwrap_or_default();
+    let base = dir.join("look").join("cursors");
+    fs::create_dir_all(base.join("files"))?;
+    let mut files = Vec::new();
+    let mut notes = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        let source = Path::new(path);
+        if !source.is_file() {
+            continue;
+        }
+        let extension = source
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("bin");
+        let rel = format!("files/cursor-{index}.{extension}");
+        match fs::copy(source, base.join(&rel)) {
+            Ok(_) => files.push((path.clone(), rel)),
+            Err(error) => notes.push(format!(
+                "Cursor file {} skipped: {error}",
+                source.display()
+            )),
+        }
+    }
+    let scheme = CursorScheme {
+        name: name.clone(),
+        values,
+        scheme_value,
+        files,
+    };
+    fs::write(
+        base.join("scheme.json"),
+        serde_json::to_string_pretty(&scheme)?,
+    )?;
+    if name.is_empty() {
+        notes.push("Saved the active cursor scheme.".to_string());
+    } else {
+        notes.push(format!("Saved the cursor scheme {name}."));
+    }
+    Ok(notes)
 }
 
 fn sync_restore_flags(stored: &mut [SavedPath], choices: &[FileChoice]) {

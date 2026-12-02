@@ -2203,7 +2203,7 @@ impl eframe::App for HelperApp {
                                 self.start_step(save::SaveStep::Drivers);
                             }
                         });
-                        ui.label("Restore steps: carryover.exe restore --snapshot <folder> --step apps|files|system|drivers|packages|privacy|extensions|bookmarks|profiles|settings|tweaks|scripts");
+                        ui.label("Restore steps: carryover.exe restore --snapshot <folder> --step apps|files|system|drivers|packages|privacy|extensions|bookmarks|profiles|settings|cursors|tweaks|scripts");
                     }
                 });
             });
