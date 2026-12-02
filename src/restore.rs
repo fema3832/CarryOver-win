@@ -40,6 +40,10 @@ pub fn restore(snapshot: &Path, folders_chosen: bool) -> Result<()> {
         ensure_privacy_script(&snapshot, &manifest, log)
     });
     step(&mut log, "privacy.sexy", |log| run_privacy(&snapshot, log));
+    step(&mut log, "network", |log| {
+        drivers::ensure_network(log);
+        Ok(())
+    });
     step(&mut log, "chocolatey", |log| {
         ensure_chocolatey(&manifest, log)
     });
@@ -83,6 +87,7 @@ pub fn restore(snapshot: &Path, folders_chosen: bool) -> Result<()> {
     step(&mut log, "system state", |log| {
         restore_system(&snapshot, &manifest.system, log)
     });
+    drivers::allow_windows_update_after_restore(&mut log);
     log_reboot_summary(&reboot, &mut log)?;
     log.line("Restore finished.");
     Ok(())

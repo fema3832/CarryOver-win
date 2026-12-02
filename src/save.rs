@@ -367,6 +367,7 @@ pub enum SaveStep {
     System,
     Privacy,
     Drivers,
+    DeleteDrivers,
 }
 
 impl SaveStep {
@@ -377,6 +378,7 @@ impl SaveStep {
             Self::System => "system",
             Self::Privacy => "privacy/debloat",
             Self::Drivers => "offline drivers",
+            Self::DeleteDrivers => "delete offline drivers",
         }
     }
 }
@@ -578,6 +580,18 @@ pub fn run_step(
                 }
             }
             manifest.drivers = request.drivers;
+        }
+        SaveStep::DeleteDrivers => {
+            let drivers = dir.join("drivers");
+            if drivers.is_dir() {
+                progress(0.2, "Deleting offline drivers from the snapshot");
+                fs::remove_dir_all(&drivers)
+                    .with_context(|| format!("delete {}", drivers.display()))?;
+                notes.push("Deleted the offline drivers from the snapshot.".to_string());
+            } else {
+                notes.push("No offline drivers folder in the snapshot.".to_string());
+            }
+            manifest.drivers = DriverMode::Online;
         }
     }
     manifest.version = MANIFEST_VERSION;

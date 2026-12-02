@@ -203,8 +203,23 @@ fn block_windows_update_drivers(log: &mut LogFile) -> Result<()> {
     let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
     let (key, _) = hklm.create_subkey(r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate")?;
     key.set_value("ExcludeWUDriversInQualityUpdate", &1u32)?;
-    log.line("Windows Update will not install drivers.");
+    key.set_value("NoAutoUpdate", &1u32)?;
+    log.line("Windows Update is paused and will not install drivers during the restore.");
     Ok(())
+}
+
+pub fn allow_windows_update_after_restore(log: &mut LogFile) {
+    let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+    if let Ok((key, _)) =
+        hklm.create_subkey(r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate")
+    {
+        let _ = key.set_value("NoAutoUpdate", &0u32);
+        log.line("Windows Update automatic updates re-enabled (drivers still excluded).");
+    }
+}
+
+pub fn ensure_network(log: &mut LogFile) {
+    wait_for_network(log);
 }
 
 fn install_nvidia(log: &mut LogFile, work: &Path) -> Result<()> {

@@ -38,6 +38,7 @@ enum ConfirmAction {
     ClearShown,
     ClearPrograms,
     RemoveGames,
+    DeleteDrivers,
 }
 
 struct StartupConfig {
@@ -146,6 +147,9 @@ impl ConfirmAction {
             Self::ClearShown => "Uncheck every program that matches the filter?",
             Self::ClearPrograms => "Remove the matching programs from the list?",
             Self::RemoveGames => "Remove the game installs from the list?",
+            Self::DeleteDrivers => {
+                "Delete the saved offline drivers from the snapshot? Use Online drivers instead."
+            }
         }
     }
 }
@@ -707,6 +711,7 @@ impl HelperApp {
             ConfirmAction::Scan => self.start_scan(),
             ConfirmAction::Load => self.start_load(),
             ConfirmAction::Save => self.start_save(),
+            ConfirmAction::DeleteDrivers => self.start_step(save::SaveStep::DeleteDrivers),
             ConfirmAction::CheckShown => set_shown(&mut self.apps, &self.filter, true),
             ConfirmAction::ClearShown => set_shown(&mut self.apps, &self.filter, false),
             ConfirmAction::ClearPrograms => {
@@ -1715,6 +1720,15 @@ impl eframe::App for HelperApp {
                     });
                     if self.drivers == DriverMode::Offline {
                         ui.label("Offline = this PC only: the Save downloads this PC's clean drivers (NVIDIA/Lenovo/SDIO packs) and copies the local driver cache into the snapshot.");
+                    }
+                    if hint(
+                        ui.button("Delete offline drivers from snapshot"),
+                        "Removes snapshot\\drivers (NVIDIA, Lenovo, SDIO packs) and switches the manifest to Online drivers.",
+                    )
+                    .clicked()
+                        && self.confirm.is_none()
+                    {
+                        self.confirm = Some(ConfirmAction::DeleteDrivers);
                     }
                     }
                     if self.settings_tab == SettingsTab::System {
