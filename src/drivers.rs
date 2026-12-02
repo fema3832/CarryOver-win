@@ -457,6 +457,78 @@ fn find_sdio(root: &Path) -> Option<PathBuf> {
         })
 }
 
+fn find_sdio_download(root: &Path) -> Option<PathBuf> {
+    let no_torrent = walkdir::WalkDir::new(root)
+        .max_depth(4)
+        .into_iter()
+        .filter_map(Result::ok)
+        .map(|entry| entry.into_path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.to_ascii_lowercase().starts_with("sdio-xp_x64"))
+        });
+    no_torrent.or_else(|| find_sdio(root))
+}
+
+fn apply_sdio_packs(
+    sdio_dir: &Path,
+    drivers: &Path,
+    log: &mut LogFile,
+    progress: &dyn Fn(f32, &str),
+) -> Result<()> {
+    let staging = sdio_dir
+        .join("update")
+        .join("SDIO_Update")
+        .join("drivers");
+    let Ok(entries) = fs::read_dir(&staging) else {
+        log.line("Offline drivers: no staged SDIO driver packs found.");
+        return Ok(());
+    };
+    let mut packs: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("7z"))
+        })
+        .collect();
+    if packs.is_empty() {
+        log.line("Offline drivers: no staged SDIO driver packs found.");
+        return Ok(());
+    }
+    packs.sort();
+    let total = packs.len().max(1);
+    let seven = ensure_7zr(sdio_dir)?;
+    for (index, pack) in packs.iter().enumerate() {
+        let name = pack
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        progress(
+            0.84 + 0.04 * ((index + 1) as f32 / total as f32),
+            &format!("Extracting SDIO pack {}/{}: {name}", index + 1, total),
+        );
+        let source = pack.to_string_lossy().into_owned();
+        let target = format!("-o{}", drivers.display());
+        match util::run(&seven.to_string_lossy(), &["x", &source, &target, "-y"]) {
+            Ok(captured) if captured.code == 0 => {
+                let _ = fs::remove_file(pack);
+                log.line(&format!("Offline drivers: extracted {name}"));
+            }
+            Ok(captured) => log.line(&format!(
+                "Offline drivers: {name} extraction failed: {}",
+                captured.stderr.trim()
+            )),
+            Err(error) => log.line(&format!("Offline drivers: {name} extraction failed: {error:#}")),
+        }
+    }
+    Ok(())
+}
+
 pub fn prepare_offline(
     target: &Path,
     log: &mut LogFile,
@@ -499,7 +571,7 @@ fn prepare_sdio_offline(
         progress(0.75, "Downloading SDIO");
         download_sdio(log, &sdio_dir)?;
     }
-    let Some(exe) = find_sdio(&sdio_dir) else {
+    let Some(exe) = find_sdio_download(&sdio_dir) else {
         log.line("Offline drivers: SDIO executable not found.");
         return Ok(());
     };
@@ -510,7 +582,7 @@ fn prepare_sdio_offline(
     fs::create_dir_all(&logs)?;
     let script = std::env::temp_dir().join("reinstall-helper-sdio-prepare.txt");
     let script_text = format!(
-        "verbose 384\nlogging on\nlogdir {}\ndrpdir {}\nindexdir {}\nenableinstall off\ninit\nactivetorrent 1\ncheckupdates\nget indexes\ninit\nselect missing better\nget driverpacks selected\nend\n",
+        "verbose 384\nlogging on\nlogdir {}\ndrpdir {}\nindexdir {}\nenableinstall off\ninit\nget indexes\ninit\nselect missing better\nget driverpacks selected\nend\n",
         logs.display(),
         drivers.display(),
         indexes.display()
@@ -530,6 +602,7 @@ fn prepare_sdio_offline(
     if !captured.stderr.trim().is_empty() {
         log.line(captured.stderr.trim());
     }
+    apply_sdio_packs(&sdio_dir, &drivers, log, progress)?;
     log.line(&format!("Driver packs are in {}", drivers.display()));
     if let Some(newest) = newest_file(&logs) {
         if let Ok(text) = fs::read_to_string(&newest) {
