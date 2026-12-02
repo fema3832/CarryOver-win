@@ -1,60 +1,93 @@
-# CarryOver
+<a id="readme-top"></a>
 
-One Windows app (Rust + egui). **Save** on the PC you are about to wipe. **Restore** on the fresh Windows.
+<!-- PROJECT SHIELDS -->
+[![Build][build-shield]][build-url]
+[![Release][release-shield]][release-url]
+[![Downloads][downloads-shield]][release-url]
+[![Platform][platform-shield]][platform-url]
+[![Rust][rust-shield]][rust-url]
 
-## Save
+<br />
+<div align="center">
+  <h3 align="center">CarryOver</h3>
 
-```text
-cargo run --release
-```
+  <p align="center">
+    Save your Windows setup before a wipe, then carry it over to the fresh install.
+    <br />
+    <a href="https://github.com/fema3832/windows-reinstall-helper/releases"><strong>Download the latest build »</strong></a>
+    <br />
+    <br />
+    <a href="https://github.com/fema3832/windows-reinstall-helper/issues/new?labels=bug">Report Bug</a>
+    &middot;
+    <a href="https://github.com/fema3832/windows-reinstall-helper/issues/new?labels=enhancement">Request Feature</a>
+  </p>
+</div>
 
-Scan finds programs from winget, Chocolatey, and the uninstall list. An `.exe` install is switched to a Chocolatey package only when the community repo has a clear match. Nothing is copied until you check it.
+<!-- TABLE OF CONTENTS -->
+<details>
+  <summary>Table of Contents</summary>
+  <ol>
+    <li><a href="#about-the-project">About The Project</a></li>
+    <li><a href="#built-with">Built With</a></li>
+    <li><a href="#getting-started">Getting Started</a></li>
+    <li><a href="#usage">Usage</a></li>
+    <li><a href="#snapshot-layout">Snapshot Layout</a></li>
+    <li><a href="#roadmap">Roadmap</a></li>
+    <li><a href="#contributing">Contributing</a></li>
+    <li><a href="#license">License</a></li>
+    <li><a href="#contact">Contact</a></li>
+    <li><a href="#acknowledgments">Acknowledgments</a></li>
+  </ol>
+</details>
 
-You can also save:
+## About The Project
 
-- Exe apps: the install folder or exe itself, with installer detection and an optional Start Menu shortcut.
-- Files and settings: wallpaper, color, taskbar, Explorer, startup apps, scheduled tasks, taskbar pins.
-- Config folders: hand-picked ones (Clink, PowerShell, Oh My Posh, ShareX, FileZilla, Ferdium, SSH, git) plus app configs discovered under AppData/LocalAppData/ProgramData.
-- Folders you add. Standard folders (Desktop, Documents, Downloads, Music, Pictures, Videos) are listed separately: they are always saved; the checkbox only decides whether they are also copied back on restore. Use the x button to skip one.
-- Editor extensions, bookmark and extension lists, full browser profiles.
+**CarryOver** is a native Windows desktop app built in Rust. Before you wipe or reinstall Windows, it saves the programs, configs, drivers, and settings you choose into a portable snapshot folder. After the fresh install, `restore.cmd` puts everything back mostly unattended.
 
-Every folder in the list is saved. The checkbox means "also restore on the new Windows"; unchecked means save only. Cache-only folders (`Cache`, `Code Cache`, `GPUCache`, `ShaderCache`, `htmlcache`, `Service Worker`, `Crashpad`, `logs`, ...) are skipped and removed from the snapshot automatically; `Preferences`, `IndexedDB`, `Local Storage`, and `settings` are kept.
+Why it exists:
 
-Optional extras:
+- Reinstalling Windows means redoing hours of setup: apps, editor extensions, browser data, drivers, startup items, taskbar pins.
+- Package managers cover apps, but they do not cover app configs, drivers, system state, or the small things.
+- CarryOver fills that gap with one save step and one restore step.
 
-- Privacy: embedded privacy.sexy Standard/Strict/All script. A revert script can be run on the current PC; it is not stored in the snapshot.
-- Debloat: None, Curated (configurable tweaks and optional bloat-app removal), or Win11Debloat.
-- Drivers: Online or Offline (this PC only).
+What it can save and restore:
 
-The snapshot stores `manifest.json`, `apps/`, `files/`, `bookmark/`, `profile/`, `startup/`, `tasks/`, `scripts/`, `drivers/`, `privacy-script.bat`, `restore.cmd`, and `carryover.exe`.
+- **Programs**: winget, Chocolatey, uninstall entries, and standalone exe installs (installer detection plus optional Start Menu shortcuts).
+- **App configs**: discovered under `AppData`/`LocalAppData`/`ProgramData`, grouped per app with a single checkbox. Cache-only folders are skipped.
+- **AI/dev configs**: OpenCode, `.agents/skills`, Claude, Codex, Gemini, Cline, Continue, Cursor, Twinny, aislop, and more.
+- **Files and settings**: wallpaper, accent color, taskbar alignment, Explorer settings, startup apps, scheduled tasks, taskbar pins.
+- **Extensions and browser data**: VS Code/VSCodium/Cursor extensions, bookmark files, extension lists, full browser profiles.
+- **Privacy and debloat**: embedded privacy.sexy Standard/Strict/All scripts, curated debloat, or Win11Debloat.
+- **Drivers**: online (clean NVIDIA, Lenovo SCCM, Dell/HP tools, SDIO) or offline packs saved with this PC.
 
-## Restore
+Quality-of-life:
 
-```text
-carryover.exe restore --snapshot <folder>
-```
+- Undo/redo with buttons and `Ctrl+Z` / `Ctrl+Y`.
+- Per-step Save and Restore (`--step`) for debugging.
+- Colored, timestamped log with per-folder copy time and size estimates.
+- Snapshot cleanup: removed apps and cache folders are pruned.
 
-After Windows is back, run `restore.cmd` in the snapshot folder. It asks for administrator once, may ask once which saved folders to copy back, then continues unattended. The log is `restore.log`.
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
 
-Order:
+### Built With
 
-1. The privacy.sexy script, with a temporary Defender exclusion for the snapshot.
-2. Chocolatey and/or winget when a checked app needs it.
-3. Drivers (online or the offline set saved with this PC).
-4. The programs you checked.
-5. Editor extensions, files, configs, bookmarks, profiles, wallpaper, and settings.
-6. Startup apps, scheduled tasks, and taskbar pins.
+- [Rust](https://www.rust-lang.org/)
+- [eframe / egui](https://github.com/emilk/egui) for the native window
+- [reqwest](https://github.com/seanmonstar/reqwest), [serde](https://serde.rs/), [walkdir](https://github.com/BurntSushi/walkdir), [winreg](https://github.com/gentoo90/winreg-rs)
+- [Chocolatey](https://chocolatey.org/), [winget](https://learn.microsoft.com/windows/package-manager/), [Snappy Driver Installer Origin](https://www.snappy-driver-installer.org/)
+- [privacy.sexy](https://privacy.sexy/) scripts
 
-Windows Update is blocked from installing drivers. A required restart is collected and listed at the end. If the log says a restart is needed, restart manually.
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
 
-## Drivers
+## Getting Started
 
-- Online: stripped NVIDIA package on GeForce, Lenovo Windows 11 SCCM pack on Lenovo, Dell Command Update on Dell, HP Image Assistant on HP, then Snappy Driver Installer Origin for the rest.
-- Offline (this PC only): clean NVIDIA download, Lenovo pack, SDIO download-only packs, and a copy of the local driver cache.
+### Prerequisites
 
-## Build and test
+- Windows 10 or Windows 11 (64-bit).
+- To build: a current Rust toolchain (`rustup`). No .NET SDK is required.
+- Administrator rights are needed for restore and for some driver actions.
 
-No .NET SDK is needed; you need Rust.
+### Build
 
 ```text
 cargo test
@@ -64,8 +97,138 @@ cargo build --release
 
 The executable is `target\release\carryover.exe`.
 
-## Notes
+### Run
 
-- Do not run `irm christitus.com/win | iex`, the Office activator, or the activation script.
-- The log never prints SSH key material.
-- The window throttles repaints while busy, so GPU use stays low.
+```text
+cargo run --release
+```
+
+Or run the built `carryover.exe` directly. Do not use `cargo run` while another copy of the app is running — the exe gets locked.
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+## Usage
+
+### Save (before the wipe)
+
+1. Open the app and pick the snapshot folder (a local SSD is fastest).
+2. **Scan** this PC.
+3. Check the programs you want back. Nothing is copied until it is checked.
+4. Review the **Files** tab. Each app config is one checkbox; click the name to expand the exact folders. The top switch decides whether saved folders are copied back on restore.
+5. Pick privacy, debloat, and drivers (**Online** needs internet at restore; **Offline** stores this PC's drivers).
+6. Press **Save**. Use the **Steps** tab to run one part manually if you are debugging.
+
+Every listed folder is saved; the row checkbox is "include in the snapshot". The folder master switch is "copy back on restore". Cache-like folders (`Cache`, `Code Cache`, `GPUCache`, `ShaderCache`, `htmlcache`, `logs`, `Crashpad`, `Service Worker`, `node_modules`, ...) are never saved.
+
+### Restore (after the fresh install)
+
+Run `restore.cmd` in the snapshot folder. It elevates once, may ask once which saved folders to copy back, then continues automatically. The log is `restore.log`.
+
+Order:
+
+1. privacy.sexy script (temporary Defender exclusion for the snapshot).
+2. Network wait, Chocolatey and/or winget (only if needed).
+3. Drivers (online or the offline set).
+4. Programs.
+5. Editor extensions, files, configs, bookmarks, profiles, wallpaper, settings.
+6. Startup apps, scheduled tasks, taskbar pins.
+
+Windows Update is paused and blocked from installing drivers during the restore, then auto-updates are re-enabled (driver exclusion stays). A required restart is summarized at the end.
+
+### Restore a single step
+
+```text
+carryover.exe restore --snapshot <folder> --step <name>
+```
+
+Steps: `apps`, `files`, `bookmarks`, `profiles`, `extensions`, `settings`, `tweaks`, `scripts`, `system`, `packages`, `drivers`, `privacy`, `defender`.
+
+Each step writes its own `step-<name>.log` next to the snapshot.
+
+### Drivers
+
+- **Online**: stripped NVIDIA package on GeForce, Lenovo SCCM pack on supported Lenovo models, Dell Command Update on Dell, HP Image Assistant on HP, Snappy Driver Installer Origin for the rest.
+- **Offline** (this PC only): clean NVIDIA driver, Lenovo pack when available, and SDIO driver packs kept compressed in the snapshot. SDIO packs are reused on later saves instead of being downloaded again.
+- The clean NVIDIA driver is installed **last**, so the display driver comes from NVIDIA, not SDIO.
+
+### Snapshot Layout
+
+```text
+manifest.json
+apps/            standalone exe app folders
+files/           config folders and files
+bookmark/        bookmark files and extension lists
+profile/         browser profiles
+startup/         startup entries and shortcuts
+tasks/           scheduled task XML
+scripts/         privacy, debloat, custom scripts
+drivers/         online-prep or offline driver data
+privacy-script.bat
+restore.cmd
+carryover.exe
+```
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+## Roadmap
+
+- [x] Program and config backup with cache filtering
+- [x] Online and offline drivers
+- [x] Privacy, debloat, startup, tasks, taskbar
+- [x] Undo/redo and manual steps
+- [ ] Lenovo consumer driver pack lookup
+- [ ] Best-effort offline Chocolatey package cache
+- [ ] Code signing for the exe and `restore.cmd`
+- [ ] More translations
+
+See the [open issues](https://github.com/fema3832/windows-reinstall-helper/issues) for planned work.
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+## Contributing
+
+Contributions are welcome.
+
+1. Fork the project.
+2. Create a feature branch (`git checkout -b feature/AmazingFeature`).
+3. Run `cargo test` and `cargo clippy --all-targets -- -D warnings`.
+4. Open a pull request.
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+## License
+
+No license file has been added yet. Until one is added, all rights are reserved.
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+## Contact
+
+Fejes Máté — [@fema3832](https://github.com/fema3832)
+
+Project: [https://github.com/fema3832/windows-reinstall-helper](https://github.com/fema3832/windows-reinstall-helper)
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+## Acknowledgments
+
+- [privacy.sexy](https://privacy.sexy/) for the privacy scripts
+- [Snappy Driver Installer Origin](https://www.snappy-driver-installer.org/) for driver packs
+- [Chocolatey](https://chocolatey.org/) and [winget](https://learn.microsoft.com/windows/package-manager/) for package installs
+- [NVIDIA](https://www.nvidia.com/) for the clean driver packages
+- [egui](https://github.com/emilk/egui) for the immediate-mode GUI
+- [Best-README-Template](https://github.com/othneildrew/Best-README-Template) and [awesome-readme](https://github.com/matiassingers/awesome-readme) for the README structure
+- [Shields.io](https://shields.io) for the badges
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+<!-- MARKDOWN LINKS & IMAGES -->
+[build-shield]: https://github.com/fema3832/windows-reinstall-helper/actions/workflows/deploy.yml/badge.svg
+[build-url]: https://github.com/fema3832/windows-reinstall-helper/actions/workflows/deploy.yml
+[release-shield]: https://img.shields.io/github/v/release/fema3832/windows-reinstall-helper?include_prereleases&label=release&style=for-the-badge
+[release-url]: https://github.com/fema3832/windows-reinstall-helper/releases
+[downloads-shield]: https://img.shields.io/github/downloads/fema3832/windows-reinstall-helper/total?style=for-the-badge
+[platform-shield]: https://img.shields.io/badge/platform-Windows%2010%2F11-blue?style=for-the-badge
+[platform-url]: https://github.com/fema3832/windows-reinstall-helper
+[rust-shield]: https://img.shields.io/badge/rust-stable-orange?style=for-the-badge&logo=rust
+[rust-url]: https://www.rust-lang.org/
