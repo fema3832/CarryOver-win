@@ -1,4 +1,6 @@
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -41,14 +43,42 @@ enum ConfirmAction {
     DeleteDrivers,
 }
 
+#[derive(Clone)]
 struct StartupConfig {
     entries: Vec<(StartupEntry, bool)>,
     files: Vec<(StartupFileRef, bool)>,
 }
 
+#[derive(Clone)]
 struct TasksConfig {
     tasks: Vec<(TaskEntry, bool)>,
     saved: std::collections::HashSet<String>,
+}
+
+#[derive(Clone)]
+struct UiState {
+    apps: Vec<AppEntry>,
+    files: Vec<FileChoice>,
+    standard_folders: Vec<FileChoice>,
+    extensions: Vec<ExtensionChoice>,
+    bookmarks: Vec<FileChoice>,
+    profiles: Vec<FileChoice>,
+    look: LookSettings,
+    look_checked: bool,
+    hide_games: bool,
+    shortcuts: bool,
+    tweaks: TweakSelection,
+    system: SystemChoice,
+    startup_config: Option<StartupConfig>,
+    tasks_config: Option<TasksConfig>,
+    privacy: PrivacyFlavor,
+    debloat: DebloatChoice,
+    curated_remove_apps: bool,
+    drivers: DriverMode,
+    restore_files: bool,
+    rewrite_files: bool,
+    synchronize: bool,
+    sequential_copy: bool,
 }
 
 fn task_key(task: &TaskEntry) -> String {
@@ -260,6 +290,10 @@ struct HelperApp {
     confirm: Option<ConfirmAction>,
     rx: Option<Receiver<Msg>>,
     icons: HashMap<String, Option<egui::TextureHandle>>,
+    undo_stack: Vec<UiState>,
+    redo_stack: Vec<UiState>,
+    last_state: Option<UiState>,
+    last_hash: Option<u64>,
 }
 
 impl HelperApp {
@@ -325,6 +359,10 @@ impl HelperApp {
             confirm: None,
             rx: None,
             icons: HashMap::new(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            last_state: None,
+            last_hash: None,
         }
     }
 
@@ -552,6 +590,169 @@ impl HelperApp {
             app: None,
         });
         self.extra_folder.clear();
+    }
+
+    fn capture_state(&self) -> UiState {
+        UiState {
+            apps: self.apps.clone(),
+            files: self.files.clone(),
+            standard_folders: self.standard_folders.clone(),
+            extensions: self.extensions.clone(),
+            bookmarks: self.bookmarks.clone(),
+            profiles: self.profiles.clone(),
+            look: self.look.clone(),
+            look_checked: self.look_checked,
+            hide_games: self.hide_games,
+            shortcuts: self.shortcuts,
+            tweaks: self.tweaks,
+            system: self.system,
+            startup_config: self.startup_config.clone(),
+            tasks_config: self.tasks_config.clone(),
+            privacy: self.privacy,
+            debloat: self.debloat,
+            curated_remove_apps: self.curated_remove_apps,
+            drivers: self.drivers,
+            restore_files: self.restore_files,
+            rewrite_files: self.rewrite_files,
+            synchronize: self.synchronize,
+            sequential_copy: self.sequential_copy,
+        }
+    }
+
+    fn apply_state(&mut self, state: UiState) {
+        self.apps = state.apps;
+        self.files = state.files;
+        self.standard_folders = state.standard_folders;
+        self.extensions = state.extensions;
+        self.bookmarks = state.bookmarks;
+        self.profiles = state.profiles;
+        self.look = state.look;
+        self.look_checked = state.look_checked;
+        self.hide_games = state.hide_games;
+        self.shortcuts = state.shortcuts;
+        self.tweaks = state.tweaks;
+        self.system = state.system;
+        self.startup_config = state.startup_config;
+        self.tasks_config = state.tasks_config;
+        self.privacy = state.privacy;
+        self.debloat = state.debloat;
+        self.curated_remove_apps = state.curated_remove_apps;
+        self.drivers = state.drivers;
+        self.restore_files = state.restore_files;
+        self.rewrite_files = state.rewrite_files;
+        self.synchronize = state.synchronize;
+        self.sequential_copy = state.sequential_copy;
+    }
+
+    fn state_hash(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        for app in &self.apps {
+            app.id.hash(&mut hasher);
+            app.checked.hash(&mut hasher);
+        }
+        for choice in &self.files {
+            choice.source.hash(&mut hasher);
+            choice.checked.hash(&mut hasher);
+        }
+        for choice in &self.standard_folders {
+            choice.source.hash(&mut hasher);
+            choice.checked.hash(&mut hasher);
+        }
+        for set in &self.extensions {
+            set.editor.hash(&mut hasher);
+            set.label.hash(&mut hasher);
+            set.checked.hash(&mut hasher);
+        }
+        for choice in &self.bookmarks {
+            choice.source.hash(&mut hasher);
+            choice.checked.hash(&mut hasher);
+        }
+        for choice in &self.profiles {
+            choice.source.hash(&mut hasher);
+            choice.checked.hash(&mut hasher);
+        }
+        self.look_checked.hash(&mut hasher);
+        self.hide_games.hash(&mut hasher);
+        self.shortcuts.hash(&mut hasher);
+        self.tweaks.ai.hash(&mut hasher);
+        self.tweaks.privacy.hash(&mut hasher);
+        self.tweaks.system.hash(&mut hasher);
+        self.tweaks.onedrive.hash(&mut hasher);
+        self.system.startup.hash(&mut hasher);
+        self.system.scheduled_tasks.hash(&mut hasher);
+        self.system.taskbar.hash(&mut hasher);
+        std::mem::discriminant(&self.privacy).hash(&mut hasher);
+        std::mem::discriminant(&self.debloat).hash(&mut hasher);
+        std::mem::discriminant(&self.drivers).hash(&mut hasher);
+        self.curated_remove_apps.hash(&mut hasher);
+        self.restore_files.hash(&mut hasher);
+        self.rewrite_files.hash(&mut hasher);
+        self.synchronize.hash(&mut hasher);
+        self.sequential_copy.hash(&mut hasher);
+        if let Some(config) = &self.startup_config {
+            for (entry, checked) in &config.entries {
+                entry.name.hash(&mut hasher);
+                checked.hash(&mut hasher);
+            }
+            for (file, checked) in &config.files {
+                file.source.hash(&mut hasher);
+                checked.hash(&mut hasher);
+            }
+        }
+        if let Some(config) = &self.tasks_config {
+            for (task, checked) in &config.tasks {
+                task.path.hash(&mut hasher);
+                task.name.hash(&mut hasher);
+                checked.hash(&mut hasher);
+            }
+        }
+        hasher.finish()
+    }
+
+    fn track_undo(&mut self) {
+        let hash = self.state_hash();
+        match self.last_hash {
+            None => {
+                self.last_state = Some(self.capture_state());
+                self.last_hash = Some(hash);
+            }
+            Some(previous) if previous == hash => {}
+            Some(_) => {
+                if let Some(state) = self.last_state.take() {
+                    self.undo_stack.push(state);
+                    if self.undo_stack.len() > 20 {
+                        self.undo_stack.remove(0);
+                    }
+                }
+                self.redo_stack.clear();
+                self.last_state = Some(self.capture_state());
+                self.last_hash = Some(hash);
+            }
+        }
+    }
+
+    fn undo(&mut self) {
+        let Some(previous) = self.undo_stack.pop() else {
+            return;
+        };
+        let current = self.capture_state();
+        self.redo_stack.push(current);
+        self.apply_state(previous);
+        self.last_state = Some(self.capture_state());
+        self.last_hash = Some(self.state_hash());
+        self.log.push_str("Undo.\n");
+    }
+
+    fn redo(&mut self) {
+        let Some(next) = self.redo_stack.pop() else {
+            return;
+        };
+        let current = self.capture_state();
+        self.undo_stack.push(current);
+        self.apply_state(next);
+        self.last_state = Some(self.capture_state());
+        self.last_hash = Some(self.state_hash());
+        self.log.push_str("Redo.\n");
     }
 
     fn saved_bytes_estimate(&self) -> u64 {
@@ -1191,6 +1392,21 @@ impl HelperApp {
 impl eframe::App for HelperApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump(ctx);
+        if !ctx.wants_keyboard_input() {
+            let (undo, redo) = ctx.input(|input| {
+                let command = input.modifiers.command;
+                let undo = command && !input.modifiers.shift && input.key_pressed(egui::Key::Z);
+                let redo = (command && input.key_pressed(egui::Key::Y))
+                    || (command && input.modifiers.shift && input.key_pressed(egui::Key::Z));
+                (undo, redo)
+            });
+            if undo {
+                self.undo();
+            }
+            if redo {
+                self.redo();
+            }
+        }
         egui::TopBottomPanel::top("toolbar")
             .frame(
                 egui::Frame::side_top_panel(&ctx.style())
@@ -1243,6 +1459,20 @@ impl eframe::App for HelperApp {
                         && self.confirm.is_none()
                     {
                         self.confirm = Some(ConfirmAction::Save);
+                    }
+                    let undo_enabled = !self.undo_stack.is_empty();
+                    if ui
+                        .add_enabled(undo_enabled, egui::Button::new("Undo"))
+                        .clicked()
+                    {
+                        self.undo();
+                    }
+                    let redo_enabled = !self.redo_stack.is_empty();
+                    if ui
+                        .add_enabled(redo_enabled, egui::Button::new("Redo"))
+                        .clicked()
+                    {
+                        self.redo();
                     }
                 });
             });
@@ -1510,7 +1740,7 @@ impl eframe::App for HelperApp {
                     ui.horizontal(|ui| {
                         if hint(
                             ui.button("Delete configs of unchecked apps"),
-                            "Remove discovered app config folders whose app is not checked in the list on the left.",
+                            "Remove app config folders whose owning app is not checked AND the config itself is not checked. A config you checked by hand is kept.",
                         )
                         .clicked()
                         {
@@ -1521,7 +1751,9 @@ impl eframe::App for HelperApp {
                                 .map(|app| app.name.to_lowercase())
                                 .collect();
                             self.files.retain(|choice| match &choice.app {
-                                Some(name) => checked.contains(&name.to_lowercase()),
+                                Some(name) => {
+                                    checked.contains(&name.to_lowercase()) || choice.checked
+                                }
                                 None => true,
                             });
                         }
@@ -1872,6 +2104,7 @@ impl eframe::App for HelperApp {
         self.system_config_dialog(ctx);
         self.revert_dialog(ctx);
         self.curated_dialog(ctx);
+        self.track_undo();
         if self.busy.is_some() || self.tasks_loading {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
