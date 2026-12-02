@@ -76,6 +76,24 @@ pub fn discover() -> ScanResult {
         under_home(&[".config", "openchamber"]),
     );
 
+    let terminal_package = |package: &str| {
+        local("Packages").map(|root| root.join(package).join("LocalState"))
+    };
+    push_dir(
+        &mut files,
+        "Windows Terminal settings",
+        terminal_package("Microsoft.WindowsTerminal_8wekyb3d8bbwe"),
+    );
+    push_dir(
+        &mut files,
+        "Windows Terminal Preview settings",
+        terminal_package("Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe"),
+    );
+    push_file_group(
+        &mut files,
+        "Windows Terminal settings (unpackaged)",
+        local(r"Microsoft\Windows Terminal\settings.json"),
+    );
     discover_agents(&mut files);
     let extensions = editor_sets();
     let (bookmarks, browser_profiles) = browsers();

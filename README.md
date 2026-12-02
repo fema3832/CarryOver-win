@@ -65,7 +65,7 @@ What it can save and restore:
 - **Programs**: winget, Chocolatey, uninstall entries, and standalone exe installs (installer detection plus optional Start Menu shortcuts).
 - **App configs**: discovered under `AppData`/`LocalAppData`/`ProgramData`, grouped per app with a single checkbox. Cache-only folders are skipped.
 - **AI/dev configs**: OpenCode (including sessions), `.agents/skills`, Claude, Codex, Gemini, Cline, Continue, Cursor, Twinny, aislop, Hermes, and other agent folders discovered automatically. Model caches (`.ollama`, `.lmstudio`) stay out.
-- **Files and settings**: wallpaper, accent color, taskbar alignment, Explorer settings, startup apps, scheduled tasks, taskbar pins.
+- **Files and settings**: wallpaper, accent color, taskbar alignment, Explorer settings, Windows Terminal settings, startup apps, scheduled tasks, taskbar pins.
 - **Extensions and browser data**: VS Code/VSCodium/Cursor extensions, bookmark files, extension lists, full browser profiles.
 - **Privacy and debloat**: embedded privacy.sexy Standard/Strict/All scripts, curated debloat, or Win11Debloat.
 - **Drivers**: online (clean NVIDIA, Lenovo SCCM, Dell/HP tools, SDIO) or offline packs saved with this PC.
