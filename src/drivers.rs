@@ -517,7 +517,6 @@ fn apply_sdio_packs(
     }
     packs.sort();
     let total = packs.len().max(1);
-    let seven = ensure_7zr(sdio_dir)?;
     for (index, pack) in packs.iter().enumerate() {
         let name = pack
             .file_name()
@@ -525,20 +524,24 @@ fn apply_sdio_packs(
             .unwrap_or_default();
         progress(
             0.84 + 0.04 * ((index + 1) as f32 / total as f32),
-            &format!("Extracting SDIO pack {}/{}: {name}", index + 1, total),
+            &format!("Keeping SDIO pack {}/{}: {name}", index + 1, total),
         );
-        let source = pack.to_string_lossy().into_owned();
-        let target = format!("-o{}", drivers.display());
-        match util::run(&seven.to_string_lossy(), &["x", &source, &target, "-y"]) {
-            Ok(captured) if captured.code == 0 => {
-                let _ = fs::remove_file(pack);
-                log.line(&format!("Offline drivers: extracted {name}"));
-            }
-            Ok(captured) => log.line(&format!(
-                "Offline drivers: {name} extraction failed: {}",
-                captured.stderr.trim()
-            )),
-            Err(error) => log.line(&format!("Offline drivers: {name} extraction failed: {error:#}")),
+        let destination = drivers.join(&name);
+        if destination.exists() {
+            let _ = fs::remove_file(pack);
+            continue;
+        }
+        match fs::rename(pack, &destination) {
+            Ok(()) => log.line(&format!("Offline drivers: kept {name} (compressed)")),
+            Err(_) => match fs::copy(pack, &destination) {
+                Ok(_) => {
+                    let _ = fs::remove_file(pack);
+                    log.line(&format!("Offline drivers: kept {name} (compressed)"));
+                }
+                Err(error) => log.line(&format!(
+                    "Offline drivers: could not keep {name}: {error}"
+                )),
+            },
         }
     }
     Ok(())
