@@ -17,6 +17,12 @@ Config discovery:
 - Generic app configs: folders under AppData/LocalAppData/ProgramData matched to installed apps.
 - Cache-only folders are excluded from discovery, copy, sizes, and old snapshots. Known examples: `Cache`, `Code Cache`, `GPUCache`, `ShaderCache`, `htmlcache`, `logs`, `Crashpad`, `Service Worker`, `workspaceStorage`, `History`, `node_modules`.
 
+Copy modes (per category: apps, configs/folders, bookmarks, profiles):
+
+- **Keep** — leave the snapshot copy untouched. This is the default after loading a snapshot.
+- **Update** — copy new/changed files, keep files removed from the source. This is the default for a new scan.
+- **Synchronize** — mirror the source and delete files that no longer exist there.
+
 Files list semantics:
 
 - A row checkbox means "include in the snapshot".

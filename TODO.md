@@ -3,6 +3,7 @@
 ## Save
 
 - Confirm per-app config groups: one checkbox per app, expandable folder list, and saved snapshots stay normalized.
+- Test per-category copy modes: Keep leaves the snapshot untouched, Update keeps removed files, Synchronize deletes them. Verify Keep is the default after Load and Update after a new Scan.
 - Verify cache filtering on Steam/Sublime/Cursor: no `Cache`, `Code Cache`, `GPUCache`, `htmlcache`, `logs`, `workspaceStorage`, `History`, `node_modules` in the snapshot.
 - Test undo/redo: checkboxes, lists, startup/tasks selection, privacy/debloat/drivers, and `Ctrl+Z` / `Ctrl+Y`.
 - Confirm AI config discovery (OpenCode, `.agents/skills`, Claude, Codex, Gemini, Cline, Continue, Cursor).

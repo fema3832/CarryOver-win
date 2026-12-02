@@ -314,6 +314,26 @@ pub enum CopyMode {
     Synchronize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyPlan {
+    /// Leave the snapshot copy untouched.
+    Keep,
+    /// Copy new and changed files, keep removed files.
+    Update,
+    /// Mirror the source and delete removed files.
+    Synchronize,
+}
+
+impl CopyPlan {
+    pub fn mode(self) -> Option<CopyMode> {
+        match self {
+            Self::Keep => None,
+            Self::Update => Some(CopyMode::Update),
+            Self::Synchronize => Some(CopyMode::Synchronize),
+        }
+    }
+}
+
 pub struct CopyOutcome {
     /// True when some source files were in use and could not be copied.
     pub partial: bool,

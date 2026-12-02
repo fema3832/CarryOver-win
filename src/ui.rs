@@ -21,6 +21,7 @@ use crate::save::{
     SystemSelection,
 };
 use crate::scan;
+use crate::util::CopyPlan;
 
 enum Msg {
     Scan(Box<Result<ScanResult>>),
@@ -76,8 +77,10 @@ struct UiState {
     curated_remove_apps: bool,
     drivers: DriverMode,
     restore_files: bool,
-    rewrite_files: bool,
-    synchronize: bool,
+    apps_mode: CopyPlan,
+    files_mode: CopyPlan,
+    bookmarks_mode: CopyPlan,
+    profiles_mode: CopyPlan,
     sequential_copy: bool,
 }
 
@@ -282,8 +285,10 @@ struct HelperApp {
     settings_tab: SettingsTab,
     restore_files: bool,
     show_log: bool,
-    rewrite_files: bool,
-    synchronize: bool,
+    apps_mode: CopyPlan,
+    files_mode: CopyPlan,
+    bookmarks_mode: CopyPlan,
+    profiles_mode: CopyPlan,
     sequential_copy: bool,
     log: String,
     busy: Option<String>,
@@ -352,8 +357,10 @@ impl HelperApp {
             settings_tab: SettingsTab::Files,
             restore_files: true,
             show_log: true,
-            rewrite_files: false,
-            synchronize: false,
+            apps_mode: CopyPlan::Update,
+            files_mode: CopyPlan::Update,
+            bookmarks_mode: CopyPlan::Update,
+            profiles_mode: CopyPlan::Update,
             sequential_copy: false,
             log: "Scan this PC, check what should survive the reinstall, then Save.\n".to_string(),
             busy: None,
@@ -422,20 +429,7 @@ impl HelperApp {
                 self.busy = None;
                 match result {
                     Ok(outcome) => {
-                        let verb = if self.synchronize {
-                            "synchronized"
-                        } else {
-                            "updated"
-                        };
-                        if outcome.kept_files {
-                            self.log.push_str(&format!(
-                                "Snapshot saved. Stored folders were {verb}. Bookmarks were left as they were.\n"
-                            ));
-                        } else {
-                            self.log.push_str(&format!(
-                                "Snapshot saved. Files and bookmarks were {verb}.\n"
-                            ));
-                        }
+                        self.log.push_str("Snapshot saved.\n");
                         for note in outcome.notes {
                             self.log.push_str(&note);
                             self.log.push('\n');
@@ -521,6 +515,10 @@ impl HelperApp {
         self.files = loaded.files;
         self.standard_folders = standard_folders();
         self.restore_files = true;
+        self.apps_mode = CopyPlan::Keep;
+        self.files_mode = CopyPlan::Keep;
+        self.bookmarks_mode = CopyPlan::Keep;
+        self.profiles_mode = CopyPlan::Keep;
         let mut index = 0;
         while index < self.files.len() {
             let source = self.files[index].source.clone();
@@ -617,8 +615,10 @@ impl HelperApp {
             curated_remove_apps: self.curated_remove_apps,
             drivers: self.drivers,
             restore_files: self.restore_files,
-            rewrite_files: self.rewrite_files,
-            synchronize: self.synchronize,
+            apps_mode: self.apps_mode,
+            files_mode: self.files_mode,
+            bookmarks_mode: self.bookmarks_mode,
+            profiles_mode: self.profiles_mode,
             sequential_copy: self.sequential_copy,
         }
     }
@@ -643,8 +643,10 @@ impl HelperApp {
         self.curated_remove_apps = state.curated_remove_apps;
         self.drivers = state.drivers;
         self.restore_files = state.restore_files;
-        self.rewrite_files = state.rewrite_files;
-        self.synchronize = state.synchronize;
+        self.apps_mode = state.apps_mode;
+        self.files_mode = state.files_mode;
+        self.bookmarks_mode = state.bookmarks_mode;
+        self.profiles_mode = state.profiles_mode;
         self.sequential_copy = state.sequential_copy;
     }
 
@@ -690,8 +692,10 @@ impl HelperApp {
         std::mem::discriminant(&self.drivers).hash(&mut hasher);
         self.curated_remove_apps.hash(&mut hasher);
         self.restore_files.hash(&mut hasher);
-        self.rewrite_files.hash(&mut hasher);
-        self.synchronize.hash(&mut hasher);
+        std::mem::discriminant(&self.apps_mode).hash(&mut hasher);
+        std::mem::discriminant(&self.files_mode).hash(&mut hasher);
+        std::mem::discriminant(&self.bookmarks_mode).hash(&mut hasher);
+        std::mem::discriminant(&self.profiles_mode).hash(&mut hasher);
         self.sequential_copy.hash(&mut hasher);
         if let Some(config) = &self.startup_config {
             for (entry, checked) in &config.entries {
@@ -861,8 +865,10 @@ impl HelperApp {
             shortcuts: self.shortcuts,
             tweaks: self.tweaks,
             system: self.system,
-            rewrite_files: self.rewrite_files,
-            synchronize: self.synchronize,
+            apps_mode: self.apps_mode,
+            files_mode: self.files_mode,
+            bookmarks_mode: self.bookmarks_mode,
+            profiles_mode: self.profiles_mode,
         }
     }
 
@@ -1557,18 +1563,6 @@ impl eframe::App for HelperApp {
                     self.confirm = Some(ConfirmAction::RemoveGames);
                 }
                 hint(
-                    ui.checkbox(&mut self.rewrite_files, "Rewrite files and bookmarks"),
-                    "Copy bookmarks, profiles, and look settings again. Leave this off to keep those copies.",
-                );
-                hint(
-                    ui.radio_value(&mut self.synchronize, false, "Update"),
-                    "Copy new and changed files. Files you removed from the original folder stay in the snapshot.",
-                );
-                hint(
-                    ui.radio_value(&mut self.synchronize, true, "Synchronize"),
-                    "Make the snapshot folder match the original. Files you removed from the original are removed from the snapshot too.",
-                );
-                hint(
                     ui.checkbox(&mut self.sequential_copy, "Sequential copy (HDD)"),
                     "Single-file-order copy. Usually faster on a hard disk with many small files, slower on an SSD.",
                 );
@@ -1765,6 +1759,10 @@ impl eframe::App for HelperApp {
                         "On: restore copies the saved folders. Off: they are saved only.",
                     );
                     ui.horizontal(|ui| {
+                        ui.label("Configs and folders:");
+                        copy_plan_ui(ui, &mut self.files_mode);
+                    });
+                    ui.horizontal(|ui| {
                         if hint(
                             ui.button("Delete configs of unchecked apps"),
                             "Remove app config folders whose owning app is not checked AND the config itself is not checked. A config you checked by hand is kept.",
@@ -1896,6 +1894,10 @@ impl eframe::App for HelperApp {
                         ui.label("Bookmarks and extension lists"),
                         "Bookmark files and the list of browser extensions. Smaller than a full profile.",
                     );
+                    ui.horizontal(|ui| {
+                        ui.label("Copy mode:");
+                        copy_plan_ui(ui, &mut self.bookmarks_mode);
+                    });
                     let mut remove_bookmark = None;
                     for (index, choice) in self.bookmarks.iter_mut().enumerate() {
                         ui.horizontal(|ui| {
@@ -1919,6 +1921,10 @@ impl eframe::App for HelperApp {
                         ui.label("Full browser profiles"),
                         "The whole browser profile, including history and logins stored in it.",
                     );
+                    ui.horizontal(|ui| {
+                        ui.label("Copy mode:");
+                        copy_plan_ui(ui, &mut self.profiles_mode);
+                    });
                     let mut remove_profile = None;
                     for (index, choice) in self.profiles.iter_mut().enumerate() {
                         ui.horizontal(|ui| {
@@ -2130,6 +2136,10 @@ impl eframe::App for HelperApp {
                 ui.label("Locked while a task is running. Progress and log are at the bottom.");
                 return;
             }
+            ui.horizontal(|ui| {
+                ui.label("App folders:");
+                copy_plan_ui(ui, &mut self.apps_mode);
+            });
             let filter = self.filter.clone();
             let hide_games = self.hide_games;
             let shown: Vec<usize> = self
@@ -2247,6 +2257,21 @@ fn scroll(ui: &mut egui::Ui, stick_to_bottom: bool, add: impl FnOnce(&mut egui::
         .auto_shrink([false, false])
         .stick_to_bottom(stick_to_bottom)
         .show(ui, add);
+}
+
+fn copy_plan_ui(ui: &mut egui::Ui, plan: &mut CopyPlan) {
+    hint(
+        ui.radio_value(plan, CopyPlan::Keep, "Keep"),
+        "Leave the snapshot copy untouched for this section.",
+    );
+    hint(
+        ui.radio_value(plan, CopyPlan::Update, "Update"),
+        "Copy new and changed files. Files removed from the source stay in the snapshot.",
+    );
+    hint(
+        ui.radio_value(plan, CopyPlan::Synchronize, "Synchronize"),
+        "Make the snapshot copy match the source and delete files that no longer exist there.",
+    );
 }
 
 fn hint(response: egui::Response, text: &str) -> egui::Response {

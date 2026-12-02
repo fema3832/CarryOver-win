@@ -31,6 +31,7 @@ carryover.exe restore --snapshot <folder> --step apps|files|system|drivers|packa
 - SDIO offline prep uses the no-torrent build and keeps selected `DP_*.7z` packs compressed in `drivers/SDIO/drivers`, so later saves do not re-download them.
 - Matching an exe install to Chocolatey happens at Save time. Restore must not ask which package to use.
 - Config rows are grouped per app. A row checkbox means “include in the snapshot”; the section switch means “copy back on restore”. Cache-like folders are never saved.
+- Each copy category (apps, files/folders, bookmarks, profiles) has Keep / Update / Synchronize. Keep is the default after Load; Update is the default for a new scan. Keep must not copy, delete, or rewrite the existing snapshot entries.
 - The GUI must remain responsive: long work runs on a worker thread, the busy popup is fixed/centered, and repaints are throttled while busy.
 - The log must not print SSH key material or other secrets.
 - Only force-push when the user explicitly asks; the GitHub Actions workflow releases on every `main` push.

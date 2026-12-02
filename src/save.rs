@@ -32,7 +32,6 @@ pub struct LoadedSnapshot {
 }
 
 pub struct SaveOutcome {
-    pub kept_files: bool,
     pub notes: Vec<String>,
 }
 
@@ -160,10 +159,14 @@ pub struct SaveRequest {
     pub scripts: Vec<PathBuf>,
     /// Startup apps, scheduled tasks, and taskbar pins.
     pub system: SystemChoice,
-    /// When false, an existing snapshot keeps its bookmarks, profiles, and look.
-    pub rewrite_files: bool,
-    /// When true, a stored folder drops files that are gone from the original.
-    pub synchronize: bool,
+    /// Copy behavior for exe app folders.
+    pub apps_mode: util::CopyPlan,
+    /// Copy behavior for configs and added/standard folders.
+    pub files_mode: util::CopyPlan,
+    /// Copy behavior for bookmark files and extension lists.
+    pub bookmarks_mode: util::CopyPlan,
+    /// Copy behavior for full browser profiles.
+    pub profiles_mode: util::CopyPlan,
 }
 
 pub fn save(request: &SaveRequest, progress: &dyn Fn(f32, &str)) -> Result<SaveOutcome> {
@@ -196,102 +199,83 @@ pub fn save(request: &SaveRequest, progress: &dyn Fn(f32, &str)) -> Result<SaveO
                 .collect()
         })
         .unwrap_or_default();
-    let keep_files = !request.rewrite_files && existing.is_some();
-    let mode = if request.synchronize {
-        CopyMode::Synchronize
+    let mut notes = Vec::new();
+    if let Some(mode) = request.apps_mode.mode() {
+        let launch = system_launch_exes(&request.system, request.system_selection.as_ref());
+        add_launch_apps(&mut apps, &launch);
+        notes.extend(store_app_files(dir, &mut apps, mode, progress)?);
+        let new_saved: std::collections::HashSet<String> = apps
+            .iter()
+            .filter_map(|app| {
+                app.app_files
+                    .as_ref()
+                    .and_then(|files| files.saved.as_ref())
+                    .map(|saved| saved.rel_in_snapshot.clone())
+            })
+            .collect();
+        let removed = cleanup_stale_apps(dir, &old_app_saved, &new_saved);
+        if removed > 0 {
+            notes.push(format!(
+                "Removed {removed} app folder(s) that are no longer selected."
+            ));
+        }
+    } else if let Some(existing) = &existing {
+        apps = existing.apps.clone();
+        notes.push("Apps: kept the existing snapshot copy.".to_string());
     } else {
-        CopyMode::Update
-    };
-    let launch = system_launch_exes(&request.system, request.system_selection.as_ref());
-    add_launch_apps(&mut apps, &launch);
-    let mut notes = store_app_files(dir, &mut apps, mode, progress)?;
-    let new_saved: std::collections::HashSet<String> = apps
-        .iter()
-        .filter_map(|app| {
-            app.app_files
-                .as_ref()
-                .and_then(|files| files.saved.as_ref())
-                .map(|saved| saved.rel_in_snapshot.clone())
-        })
-        .collect();
-    let removed = cleanup_stale_apps(dir, &old_app_saved, &new_saved);
-    if removed > 0 {
-        notes.push(format!(
-            "Removed {removed} app folder(s) that are no longer selected."
-        ));
+        apps.clear();
     }
     progress(0.35, "Apps saved");
-    let (files, bookmarks, browser_profiles, look, extensions) =
-        if let Some(existing) = existing.filter(|_| keep_files) {
-            notes.extend(refresh_stored_files(
-                dir,
-                &existing.files,
-                &request.files,
-                mode,
-                progress,
-                0.35,
-                0.12,
-            )?);
-            let (mut files, mut warnings) = append_new_files(
-                dir,
-                existing.files,
-                &request.files,
-                mode,
-                progress,
-                0.47,
-                0.13,
-            )?;
-            notes.append(&mut warnings);
-            sync_restore_flags(&mut files, &request.files);
-            (
-                files,
-                existing.bookmarks,
-                existing.browser_profiles,
-                existing.look,
-                existing.extensions,
-            )
-        } else {
-            let (files, mut warnings) =
-                store_choices(dir, "file", &request.files, mode, progress, 0.35, 0.17)?;
-            notes.append(&mut warnings);
-            let (bookmarks, mut warnings) = store_choices(
-                dir,
-                "bookmark",
-                &request.bookmarks,
-                mode,
-                progress,
-                0.52,
-                0.04,
-            )?;
-            notes.append(&mut warnings);
-            let (browser_profiles, mut warnings) = store_choices(
-                dir,
-                "profile",
-                &request.profiles,
-                mode,
-                progress,
-                0.56,
-                0.04,
-            )?;
-            notes.append(&mut warnings);
-            let look = if request.look_checked {
-                let (look, mut warnings) = store_look(dir, &request.look)?;
-                notes.append(&mut warnings);
-                Some(look)
-            } else {
-                None
-            };
-            let extensions = request
-                .extensions
-                .iter()
-                .filter(|set| set.checked)
-                .map(|set| ExtensionSet {
-                    editor: set.editor.clone(),
-                    specs: set.specs.clone(),
-                })
-                .collect();
-            (files, bookmarks, browser_profiles, look, extensions)
-        };
+
+    let (files, mut warnings) = save_file_category(
+        dir,
+        "file",
+        existing.as_ref().map(|manifest| &manifest.files),
+        &request.files,
+        request.files_mode,
+        progress,
+        0.35,
+        0.12,
+    )?;
+    notes.append(&mut warnings);
+    let (bookmarks, mut warnings) = save_file_category(
+        dir,
+        "bookmark",
+        existing.as_ref().map(|manifest| &manifest.bookmarks),
+        &request.bookmarks,
+        request.bookmarks_mode,
+        progress,
+        0.47,
+        0.04,
+    )?;
+    notes.append(&mut warnings);
+    let (browser_profiles, mut warnings) = save_file_category(
+        dir,
+        "profile",
+        existing.as_ref().map(|manifest| &manifest.browser_profiles),
+        &request.profiles,
+        request.profiles_mode,
+        progress,
+        0.51,
+        0.04,
+    )?;
+    notes.append(&mut warnings);
+    let look = if request.look_checked {
+        let (look, mut warnings) = store_look(dir, &request.look)?;
+        notes.append(&mut warnings);
+        Some(look)
+    } else {
+        existing.as_ref().and_then(|manifest| manifest.look.clone())
+    };
+    let extensions = request
+        .extensions
+        .iter()
+        .filter(|set| set.checked)
+        .map(|set| ExtensionSet {
+            editor: set.editor.clone(),
+            specs: set.specs.clone(),
+        })
+        .collect();
 
     progress(0.6, "Files saved");
     if request.privacy != PrivacyFlavor::None {
@@ -354,10 +338,7 @@ pub fn save(request: &SaveRequest, progress: &dyn Fn(f32, &str)) -> Result<SaveO
     copy_self(dir)?;
     fs::write(dir.join("restore.cmd"), RESTORE_CMD)?;
     progress(0.99, "Finished");
-    Ok(SaveOutcome {
-        kept_files: keep_files,
-        notes,
-    })
+    Ok(SaveOutcome { notes })
 }
 
 #[derive(Clone, Copy)]
@@ -414,111 +395,63 @@ pub fn run_step(
     }
     fs::create_dir_all(dir)?;
     let mut manifest = existing_manifest(dir)?.unwrap_or_else(empty_manifest);
-    let mode = if request.synchronize {
-        CopyMode::Synchronize
-    } else {
-        CopyMode::Update
-    };
     let mut notes = Vec::new();
     match step {
         SaveStep::Apps => {
-            let mut apps: Vec<AppEntry> = request
-                .apps
-                .iter()
-                .filter(|app| app.checked)
-                .cloned()
-                .collect();
-            let launch = system_launch_exes(&request.system, request.system_selection.as_ref());
-            add_launch_apps(&mut apps, &launch);
-            notes.extend(store_app_files(dir, &mut apps, mode, progress)?);
-            manifest.apps = apps;
-            manifest.shortcuts = request.shortcuts;
+            if let Some(mode) = request.apps_mode.mode() {
+                let mut apps: Vec<AppEntry> = request
+                    .apps
+                    .iter()
+                    .filter(|app| app.checked)
+                    .cloned()
+                    .collect();
+                let launch =
+                    system_launch_exes(&request.system, request.system_selection.as_ref());
+                add_launch_apps(&mut apps, &launch);
+                notes.extend(store_app_files(dir, &mut apps, mode, progress)?);
+                manifest.apps = apps;
+                manifest.shortcuts = request.shortcuts;
+            } else {
+                notes.push("Apps: kept the existing snapshot copy.".to_string());
+            }
         }
         SaveStep::Files => {
-            if manifest.files.is_empty() {
-                let (files, warnings) =
-                    store_choices(dir, "file", &request.files, mode, progress, 0.0, 1.0)?;
-                notes.extend(warnings);
-                manifest.files = files;
-            } else {
-                notes.extend(refresh_stored_files(
-                    dir,
-                    &manifest.files,
-                    &request.files,
-                    mode,
-                    progress,
-                    0.0,
-                    1.0,
-                )?);
-                let (mut files, warnings) = append_new_files(
-                    dir,
-                    manifest.files.clone(),
-                    &request.files,
-                    mode,
-                    progress,
-                    0.0,
-                    1.0,
-                )?;
-                notes.extend(warnings);
-                sync_restore_flags(&mut files, &request.files);
-                manifest.files = files;
-            }
-            if manifest.bookmarks.is_empty() {
-                let (bookmarks, warnings) =
-                    store_choices(dir, "bookmark", &request.bookmarks, mode, progress, 0.0, 1.0)?;
-                notes.extend(warnings);
-                manifest.bookmarks = bookmarks;
-            } else {
-                notes.extend(refresh_stored_files(
-                    dir,
-                    &manifest.bookmarks,
-                    &request.bookmarks,
-                    mode,
-                    progress,
-                    0.0,
-                    1.0,
-                )?);
-                let (mut bookmarks, warnings) = append_new_files(
-                    dir,
-                    manifest.bookmarks.clone(),
-                    &request.bookmarks,
-                    mode,
-                    progress,
-                    0.0,
-                    1.0,
-                )?;
-                notes.extend(warnings);
-                sync_restore_flags(&mut bookmarks, &request.bookmarks);
-                manifest.bookmarks = bookmarks;
-            }
-            if manifest.browser_profiles.is_empty() {
-                let (profiles, warnings) =
-                    store_choices(dir, "profile", &request.profiles, mode, progress, 0.0, 1.0)?;
-                notes.extend(warnings);
-                manifest.browser_profiles = profiles;
-            } else {
-                notes.extend(refresh_stored_files(
-                    dir,
-                    &manifest.browser_profiles,
-                    &request.profiles,
-                    mode,
-                    progress,
-                    0.0,
-                    1.0,
-                )?);
-                let (mut profiles, warnings) = append_new_files(
-                    dir,
-                    manifest.browser_profiles.clone(),
-                    &request.profiles,
-                    mode,
-                    progress,
-                    0.0,
-                    1.0,
-                )?;
-                notes.extend(warnings);
-                sync_restore_flags(&mut profiles, &request.profiles);
-                manifest.browser_profiles = profiles;
-            }
+            let (files, warnings) = save_file_category(
+                dir,
+                "file",
+                Some(&manifest.files),
+                &request.files,
+                request.files_mode,
+                progress,
+                0.0,
+                0.5,
+            )?;
+            notes.extend(warnings);
+            manifest.files = files;
+            let (bookmarks, warnings) = save_file_category(
+                dir,
+                "bookmark",
+                Some(&manifest.bookmarks),
+                &request.bookmarks,
+                request.bookmarks_mode,
+                progress,
+                0.5,
+                0.25,
+            )?;
+            notes.extend(warnings);
+            manifest.bookmarks = bookmarks;
+            let (browser_profiles, warnings) = save_file_category(
+                dir,
+                "profile",
+                Some(&manifest.browser_profiles),
+                &request.profiles,
+                request.profiles_mode,
+                progress,
+                0.75,
+                0.25,
+            )?;
+            notes.extend(warnings);
+            manifest.browser_profiles = browser_profiles;
             manifest.extensions = request
                 .extensions
                 .iter()
@@ -1558,6 +1491,47 @@ fn existing_manifest(dir: &Path) -> Result<Option<Manifest>> {
     let manifest =
         serde_json::from_str(&text).with_context(|| format!("read {}", path.display()))?;
     Ok(Some(manifest))
+}
+
+#[expect(clippy::too_many_arguments)]
+fn save_file_category(
+    dir: &Path,
+    kind: &str,
+    existing: Option<&Vec<SavedPath>>,
+    choices: &[FileChoice],
+    plan: util::CopyPlan,
+    progress: &dyn Fn(f32, &str),
+    base: f32,
+    span: f32,
+) -> Result<(Vec<SavedPath>, Vec<String>)> {
+    let Some(mode) = plan.mode() else {
+        return Ok((existing.cloned().unwrap_or_default(), Vec::new()));
+    };
+    if let Some(stored) = existing {
+        let mut notes = refresh_stored_files(
+            dir,
+            stored,
+            choices,
+            mode,
+            progress,
+            base,
+            span / 2.0,
+        )?;
+        let (mut files, mut warnings) = append_new_files(
+            dir,
+            stored.clone(),
+            choices,
+            mode,
+            progress,
+            base + span / 2.0,
+            span / 2.0,
+        )?;
+        notes.append(&mut warnings);
+        sync_restore_flags(&mut files, choices);
+        Ok((files, notes))
+    } else {
+        store_choices(dir, kind, choices, mode, progress, base, span)
+    }
 }
 
 fn refresh_stored_files(
