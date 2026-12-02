@@ -540,6 +540,7 @@ pub fn run_step(
                 &request.system,
                 request.system_selection.as_ref(),
             )?);
+            notes.extend(copy_custom_scripts(dir, &request.scripts)?);
             manifest.system = request.system;
             manifest.tweaks = request.tweaks;
         }
