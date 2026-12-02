@@ -1751,6 +1751,12 @@ impl eframe::App for HelperApp {
                         ui.label("Folders and app configs"),
                         "Checked folders are saved into the snapshot. The switch below decides whether they are also copied back on restore.",
                     );
+                    ui.label(
+                        egui::RichText::new(
+                            "Not saved: cache-like folders (Cache, Code Cache, GPUCache, ShaderCache, htmlcache, logs, Crashpad, Service Worker, node_modules, ...). Only config/state files are kept.",
+                        )
+                        .small(),
+                    );
                     hint(
                         ui.checkbox(
                             &mut self.restore_files,
@@ -1816,13 +1822,25 @@ impl eframe::App for HelperApp {
                             .collect();
                         let first = paths.first().cloned().unwrap_or_default();
                         let path_text = if paths.len() > 1 {
-                            format!("{first}  +{}", paths.len() - 1)
+                            format!("{first}  (+{} more)", paths.len() - 1)
                         } else {
                             first
                         };
                         let all_paths = paths.join("\n");
                         let mut checked = indices.iter().any(|&index| self.files[index].checked);
                         ui.horizontal(|ui| {
+                            if hint(
+                                ui.checkbox(&mut checked, ""),
+                                "Include every folder of this app config in the snapshot.",
+                            )
+                            .changed()
+                            {
+                                for &index in indices {
+                                    self.files[index].checked = checked;
+                                }
+                            }
+                            ui.label(group_label);
+                            hint(ui.label(path_text), &all_paths);
                             if indices.len() > 1 {
                                 let open = self.expanded_configs.contains(key);
                                 if hint(
@@ -1838,18 +1856,6 @@ impl eframe::App for HelperApp {
                                     }
                                 }
                             }
-                            if hint(
-                                ui.checkbox(&mut checked, ""),
-                                "Include every folder of this app config in the snapshot.",
-                            )
-                            .changed()
-                            {
-                                for &index in indices {
-                                    self.files[index].checked = checked;
-                                }
-                            }
-                            ui.label(group_label);
-                            hint(ui.label(path_text), &all_paths);
                             if remove_button(ui) {
                                 remove_group = Some(slot);
                             }
@@ -1859,10 +1865,8 @@ impl eframe::App for HelperApp {
                                 ui.horizontal(|ui| {
                                     ui.add_space(26.0);
                                     let choice = &self.files[index];
-                                    let path = choice.source.display().to_string();
-                                    let mark = if choice.checked { "[x]" } else { "[ ]" };
-                                    ui.label(mark);
-                                    ui.label(path);
+                                    ui.label("-");
+                                    ui.label(choice.source.display().to_string());
                                     ui.label(format_bytes(choice.bytes));
                                 });
                             }
