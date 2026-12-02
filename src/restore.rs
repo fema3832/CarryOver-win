@@ -234,6 +234,10 @@ fn run_privacy(snapshot: &Path, log: &mut LogFile) -> Result<()> {
 }
 
 fn ensure_chocolatey(manifest: &Manifest, log: &mut LogFile) -> Result<()> {
+    if !manifest.use_choco {
+        log.line("Chocolatey is disabled in this snapshot.");
+        return Ok(());
+    }
     let needed = manifest
         .apps
         .iter()
@@ -274,6 +278,10 @@ fn ensure_winget(manifest: &Manifest, log: &mut LogFile) -> Result<()> {
         log.line("winget is already available.");
         return Ok(());
     }
+    if !manifest.use_choco {
+        log.line("winget is missing and Chocolatey is disabled; winget packages are skipped.");
+        return Ok(());
+    }
     log.line("winget is missing. Installing winget-cli with Chocolatey.");
     install_chocolatey(log)?;
     let captured = util::run(
@@ -303,6 +311,13 @@ fn install_packages(
     for app in &manifest.apps {
         match app.source {
             AppSource::Choco => {
+                if !manifest.use_choco {
+                    log.line(&format!(
+                        "Skipped {}: Chocolatey is disabled in this snapshot.",
+                        app.id
+                    ));
+                    continue;
+                }
                 log.line(&format!("choco install {}", app.id));
                 let choco = choco_program();
                 let captured = util::run(&choco, &["install", &app.id, "-y", "--no-progress"])?;

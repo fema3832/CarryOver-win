@@ -11,7 +11,7 @@ use crate::icons;
 use crate::model::{AppEntry, AppFiles, AppSource, ScanResult};
 use crate::util::{self, program_exists};
 
-pub fn scan_with(progress: &dyn Fn(f32, &str)) -> Result<ScanResult> {
+pub fn scan_with(progress: &dyn Fn(f32, &str), use_choco: bool) -> Result<ScanResult> {
     let mut notes = Vec::new();
     let mut apps = Vec::new();
     let mut seen = BTreeSet::new();
@@ -22,9 +22,13 @@ pub fn scan_with(progress: &dyn Fn(f32, &str)) -> Result<ScanResult> {
         Err(error) => notes.push(format!("winget: {error:#}")),
     }
     progress(0.15, "Winget done");
-    match choco_apps() {
-        Ok(found) => push_unique(&mut apps, &mut seen, found),
-        Err(error) => notes.push(format!("chocolatey: {error:#}")),
+    if use_choco {
+        match choco_apps() {
+            Ok(found) => push_unique(&mut apps, &mut seen, found),
+            Err(error) => notes.push(format!("chocolatey: {error:#}")),
+        }
+    } else {
+        notes.push("Chocolatey is disabled; choco packages were not scanned.".to_string());
     }
     progress(0.28, "Chocolatey done");
     notes.extend(collapse_duplicate_packages(&mut apps));
@@ -44,6 +48,12 @@ pub fn scan_with(progress: &dyn Fn(f32, &str)) -> Result<ScanResult> {
             })
         {
             attach_icon(&mut apps, &app.name, app.icon);
+            continue;
+        }
+        if !use_choco {
+            app.note = Some("Chocolatey disabled".to_string());
+            seen.insert(normalize(&app.name));
+            apps.push(app);
             continue;
         }
         match choco_match::lookup_choco(&app.name) {

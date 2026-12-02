@@ -28,6 +28,7 @@ pub struct LoadedSnapshot {
     pub privacy_revert: bool,
     pub debloat: DebloatChoice,
     pub drivers: DriverMode,
+    pub use_choco: bool,
     pub notes: Vec<String>,
 }
 
@@ -76,6 +77,7 @@ pub fn load(dir: &Path) -> Result<LoadedSnapshot> {
         privacy_revert: manifest.privacy_revert,
         debloat: manifest.debloat,
         drivers: manifest.drivers,
+        use_choco: manifest.use_choco,
         notes,
     })
 }
@@ -167,6 +169,8 @@ pub struct SaveRequest {
     pub bookmarks_mode: util::CopyPlan,
     /// Copy behavior for full browser profiles.
     pub profiles_mode: util::CopyPlan,
+    /// Use Chocolatey for package matching and installs.
+    pub use_choco: bool,
 }
 
 pub fn save(request: &SaveRequest, progress: &dyn Fn(f32, &str)) -> Result<SaveOutcome> {
@@ -324,6 +328,7 @@ pub fn save(request: &SaveRequest, progress: &dyn Fn(f32, &str)) -> Result<SaveO
         privacy_revert: request.privacy_revert,
         debloat: request.debloat,
         drivers: request.drivers,
+        use_choco: request.use_choco,
     };
     notes.extend(save_system(
         dir,
@@ -381,6 +386,7 @@ fn empty_manifest() -> Manifest {
         privacy_revert: false,
         debloat: DebloatChoice::default(),
         drivers: DriverMode::default(),
+        use_choco: true,
     }
 }
 
@@ -529,6 +535,7 @@ pub fn run_step(
         }
     }
     manifest.version = MANIFEST_VERSION;
+    manifest.use_choco = request.use_choco;
     fs::write(
         dir.join("manifest.json"),
         serde_json::to_string_pretty(&manifest)?,

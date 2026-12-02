@@ -245,6 +245,13 @@ pub struct Manifest {
     /// Driver handling: download at restore, or use drivers staged in the snapshot.
     #[serde(default)]
     pub drivers: DriverMode,
+    /// Use Chocolatey for matching and installing packages.
+    #[serde(default = "default_true")]
+    pub use_choco: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone)]

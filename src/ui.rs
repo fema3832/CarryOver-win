@@ -81,6 +81,7 @@ struct UiState {
     files_mode: CopyPlan,
     bookmarks_mode: CopyPlan,
     profiles_mode: CopyPlan,
+    use_choco: bool,
     sequential_copy: bool,
 }
 
@@ -290,6 +291,7 @@ struct HelperApp {
     files_mode: CopyPlan,
     bookmarks_mode: CopyPlan,
     profiles_mode: CopyPlan,
+    use_choco: bool,
     sequential_copy: bool,
     log: String,
     busy: Option<String>,
@@ -363,6 +365,7 @@ impl HelperApp {
             files_mode: CopyPlan::Update,
             bookmarks_mode: CopyPlan::Update,
             profiles_mode: CopyPlan::Update,
+            use_choco: true,
             sequential_copy: false,
             log: "Scan this PC, check what should survive the reinstall, then Save.\n".to_string(),
             busy: None,
@@ -481,12 +484,13 @@ impl HelperApp {
             .push_str("Scanning installed programs and config folders.\n");
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
+        let use_choco = self.use_choco;
         thread::spawn(move || {
             let progress_tx = tx.clone();
             let progress = move |value: f32, text: &str| {
                 let _ = progress_tx.send(Msg::Progress(value, text.to_string()));
             };
-            let result = scan::scan_with(&progress);
+            let result = scan::scan_with(&progress, use_choco);
             let _ = tx.send(Msg::Scan(Box::new(result)));
         });
     }
@@ -547,6 +551,7 @@ impl HelperApp {
         self.privacy_revert = loaded.privacy_revert;
         self.debloat = loaded.debloat;
         self.drivers = loaded.drivers;
+        self.use_choco = loaded.use_choco;
         self.startup_config = None;
         self.tasks_config = None;
         self.tasks_loading = false;
@@ -622,6 +627,7 @@ impl HelperApp {
             files_mode: self.files_mode,
             bookmarks_mode: self.bookmarks_mode,
             profiles_mode: self.profiles_mode,
+            use_choco: self.use_choco,
             sequential_copy: self.sequential_copy,
         }
     }
@@ -650,6 +656,7 @@ impl HelperApp {
         self.files_mode = state.files_mode;
         self.bookmarks_mode = state.bookmarks_mode;
         self.profiles_mode = state.profiles_mode;
+        self.use_choco = state.use_choco;
         self.sequential_copy = state.sequential_copy;
     }
 
@@ -699,6 +706,7 @@ impl HelperApp {
         std::mem::discriminant(&self.files_mode).hash(&mut hasher);
         std::mem::discriminant(&self.bookmarks_mode).hash(&mut hasher);
         std::mem::discriminant(&self.profiles_mode).hash(&mut hasher);
+        self.use_choco.hash(&mut hasher);
         self.sequential_copy.hash(&mut hasher);
         if let Some(config) = &self.startup_config {
             for (entry, checked) in &config.entries {
@@ -872,6 +880,7 @@ impl HelperApp {
             files_mode: self.files_mode,
             bookmarks_mode: self.bookmarks_mode,
             profiles_mode: self.profiles_mode,
+            use_choco: self.use_choco,
         }
     }
 
@@ -1590,6 +1599,10 @@ impl eframe::App for HelperApp {
                 {
                     self.confirm = Some(ConfirmAction::RemoveGames);
                 }
+                hint(
+                    ui.checkbox(&mut self.use_choco, "Use Chocolatey"),
+                    "When off, CarryOver does not match exe apps to Chocolatey and skips choco packages on restore.",
+                );
                 hint(
                     ui.checkbox(&mut self.sequential_copy, "Sequential copy (HDD)"),
                     "Single-file-order copy. Usually faster on a hard disk with many small files, slower on an SSD.",
