@@ -1,15 +1,16 @@
 <a id="readme-top"></a>
 
-<!-- PROJECT SHIELDS -->
-[![Build][build-shield]][build-url]
-[![Release][release-shield]][release-url]
-[![Downloads][downloads-shield]][release-url]
-[![Platform][platform-shield]][platform-url]
-[![Rust][rust-shield]][rust-url]
-
 <br />
 <div align="center">
-  <h3 align="center">CarryOver</h3>
+
+  <p>
+    <a href="https://github.com/fema3832/carryover-win/actions/workflows/deploy.yml"><img src="https://github.com/fema3832/carryover-win/actions/workflows/deploy.yml/badge.svg" alt="Build"></a>
+    <a href="https://github.com/fema3832/carryover-win/releases"><img src="https://img.shields.io/github/v/release/fema3832/carryover-win?include_prereleases&label=release&style=flat-square" alt="Release"></a>
+    <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-blue?style=flat-square" alt="Platform">
+    <img src="https://img.shields.io/badge/rust-stable-orange?style=flat-square&logo=rust" alt="Rust">
+  </p>
+
+  <h3>CarryOver</h3>
 
   <p align="center">
     Save your Windows setup before a wipe, then carry it over to the fresh install.
@@ -222,13 +223,3 @@ Project: [https://github.com/fema3832/carryover-win](https://github.com/fema3832
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
-<!-- MARKDOWN LINKS & IMAGES -->
-[build-shield]: https://github.com/fema3832/carryover-win/actions/workflows/deploy.yml/badge.svg
-[build-url]: https://github.com/fema3832/carryover-win/actions/workflows/deploy.yml
-[release-shield]: https://img.shields.io/github/v/release/fema3832/carryover-win?include_prereleases&label=release&style=for-the-badge
-[release-url]: https://github.com/fema3832/carryover-win/releases
-[downloads-shield]: https://img.shields.io/github/downloads/fema3832/carryover-win/total?style=for-the-badge
-[platform-shield]: https://img.shields.io/badge/platform-Windows%2010%2F11-blue?style=for-the-badge
-[platform-url]: https://github.com/fema3832/carryover-win
-[rust-shield]: https://img.shields.io/badge/rust-stable-orange?style=for-the-badge&logo=rust
-[rust-url]: https://www.rust-lang.org/
