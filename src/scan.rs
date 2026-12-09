@@ -102,6 +102,7 @@ pub fn scan_with(progress: &dyn Fn(f32, &str), use_choco: bool) -> Result<ScanRe
     progress(0.9, "Reading config folders");
     let mut result = crate::groups::discover();
     result.files.extend(crate::groups::app_config_folders(&apps));
+    result.screenshots = crate::screenshots::discover();
     let mut seen_files = std::collections::HashSet::new();
     result
         .files

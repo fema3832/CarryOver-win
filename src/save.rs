@@ -3,21 +3,23 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
+use chrono::Local;
 
 use crate::model::{
     classify_path, format_bytes, AppEntry, AppFiles, AppSource, CursorScheme, DebloatChoice,
     DriverMode, ExtensionChoice, ExtensionSet, FileChoice, LookSettings, Manifest, PrivacyFlavor,
-    SavedApp,
-    SavedKind, SavedPath, StartupEntry, SystemChoice, TaskEntry, TweakSelection, MANIFEST_VERSION,
+    SavedApp, SavedKind, SavedPath, StartupEntry, SystemChoice, TaskEntry, TweakSelection,
+    MANIFEST_VERSION,
 };
-use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-use winreg::RegKey;
 use crate::scan;
 use crate::util::{self, copy_tree_mode, CopyMode};
+use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+use winreg::RegKey;
 
 pub struct LoadedSnapshot {
     pub apps: Vec<AppEntry>,
     pub files: Vec<FileChoice>,
+    pub screenshots: Vec<FileChoice>,
     pub extensions: Vec<ExtensionChoice>,
     pub bookmarks: Vec<FileChoice>,
     pub profiles: Vec<FileChoice>,
@@ -51,7 +53,10 @@ pub fn load(dir: &Path) -> Result<LoadedSnapshot> {
     for file in &mut files {
         if file.app.is_none() {
             if let Some(owner) = file.label.strip_suffix(" config") {
-                if app_names.iter().any(|name| name.eq_ignore_ascii_case(owner)) {
+                if app_names
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(owner))
+                {
                     file.app = Some(owner.to_string());
                 }
             }
@@ -60,6 +65,7 @@ pub fn load(dir: &Path) -> Result<LoadedSnapshot> {
     Ok(LoadedSnapshot {
         apps,
         files,
+        screenshots: manifest.screenshots.iter().map(choice_from_saved).collect(),
         extensions: manifest
             .extensions
             .iter()
@@ -141,6 +147,7 @@ pub struct SaveRequest {
     pub system_selection: Option<SystemSelection>,
     pub apps: Vec<AppEntry>,
     pub files: Vec<FileChoice>,
+    pub screenshots: Vec<FileChoice>,
     pub extensions: Vec<ExtensionChoice>,
     pub look: LookSettings,
     pub look_checked: bool,
@@ -167,6 +174,8 @@ pub struct SaveRequest {
     pub apps_mode: util::CopyPlan,
     /// Copy behavior for configs and added/standard folders.
     pub files_mode: util::CopyPlan,
+    /// Copy behavior for screenshot and capture folders.
+    pub screenshots_mode: util::CopyPlan,
     /// Copy behavior for bookmark files and extension lists.
     pub bookmarks_mode: util::CopyPlan,
     /// Copy behavior for full browser profiles.
@@ -190,6 +199,8 @@ pub fn save(request: &SaveRequest, progress: &dyn Fn(f32, &str)) -> Result<SaveO
         .cloned()
         .collect();
     let existing = existing_manifest(dir)?;
+    let machine = crate::model::computer_name();
+    let same_system = same_machine(existing.as_ref(), &machine);
     let old_app_saved: Vec<String> = existing
         .as_ref()
         .map(|manifest| {
@@ -251,6 +262,18 @@ pub fn save(request: &SaveRequest, progress: &dyn Fn(f32, &str)) -> Result<SaveO
         &request.bookmarks,
         request.bookmarks_mode,
         progress,
+        0.51,
+        0.04,
+    )?;
+    notes.append(&mut warnings);
+    let (screenshots, mut warnings) = save_screenshots(
+        dir,
+        existing.as_ref().map(|manifest| &manifest.screenshots),
+        &request.screenshots,
+        request.screenshots_mode,
+        &machine,
+        same_system,
+        progress,
         0.47,
         0.04,
     )?;
@@ -300,8 +323,11 @@ pub fn save(request: &SaveRequest, progress: &dyn Fn(f32, &str)) -> Result<SaveO
         notes.extend(stage_offline_drivers(dir, progress));
         match crate::util::LogFile::create(&dir.join("driver-prep.log")) {
             Ok(mut driver_log) => {
-                match crate::drivers::prepare_offline(&dir.join("drivers"), &mut driver_log, progress)
-                {
+                match crate::drivers::prepare_offline(
+                    &dir.join("drivers"),
+                    &mut driver_log,
+                    progress,
+                ) {
                     Ok(()) => notes.push("Offline drivers prepared for this PC.".to_string()),
                     Err(error) => {
                         notes.push(format!("Offline driver download failed: {error:#}"));
@@ -311,7 +337,11 @@ pub fn save(request: &SaveRequest, progress: &dyn Fn(f32, &str)) -> Result<SaveO
             Err(error) => notes.push(format!("Could not write driver prep log: {error:#}")),
         }
     }
-    notes.extend(acquire_tools(dir, progress, request.privacy == PrivacyFlavor::None)?);
+    notes.extend(acquire_tools(
+        dir,
+        progress,
+        request.privacy == PrivacyFlavor::None,
+    )?);
     notes.extend(copy_custom_scripts(dir, &request.scripts)?);
     progress(0.85, "Tools ready");
 
@@ -319,6 +349,7 @@ pub fn save(request: &SaveRequest, progress: &dyn Fn(f32, &str)) -> Result<SaveO
         version: MANIFEST_VERSION,
         apps,
         files,
+        screenshots,
         extensions,
         look,
         bookmarks,
@@ -332,6 +363,7 @@ pub fn save(request: &SaveRequest, progress: &dyn Fn(f32, &str)) -> Result<SaveO
         debloat: request.debloat,
         drivers: request.drivers,
         use_choco: request.use_choco,
+        machine,
     };
     notes.extend(save_system(
         dir,
@@ -377,6 +409,7 @@ fn empty_manifest() -> Manifest {
         version: MANIFEST_VERSION,
         apps: Vec::new(),
         files: Vec::new(),
+        screenshots: Vec::new(),
         extensions: Vec::new(),
         look: None,
         bookmarks: Vec::new(),
@@ -390,6 +423,7 @@ fn empty_manifest() -> Manifest {
         debloat: DebloatChoice::default(),
         drivers: DriverMode::default(),
         use_choco: true,
+        machine: String::new(),
     }
 }
 
@@ -404,6 +438,8 @@ pub fn run_step(
     }
     fs::create_dir_all(dir)?;
     let mut manifest = existing_manifest(dir)?.unwrap_or_else(empty_manifest);
+    let machine = crate::model::computer_name();
+    let same_system = same_machine(Some(&manifest), &machine);
     let mut notes = Vec::new();
     match step {
         SaveStep::Apps => {
@@ -414,8 +450,7 @@ pub fn run_step(
                     .filter(|app| app.checked)
                     .cloned()
                     .collect();
-                let launch =
-                    system_launch_exes(&request.system, request.system_selection.as_ref());
+                let launch = system_launch_exes(&request.system, request.system_selection.as_ref());
                 add_launch_apps(&mut apps, &launch);
                 notes.extend(store_app_files(dir, &mut apps, mode, progress)?);
                 manifest.apps = apps;
@@ -437,6 +472,19 @@ pub fn run_step(
             )?;
             notes.extend(warnings);
             manifest.files = files;
+            let (screenshots, warnings) = save_screenshots(
+                dir,
+                Some(&manifest.screenshots),
+                &request.screenshots,
+                request.screenshots_mode,
+                &machine,
+                same_system,
+                progress,
+                0.5,
+                0.1,
+            )?;
+            notes.extend(warnings);
+            manifest.screenshots = screenshots;
             let (bookmarks, warnings) = save_file_category(
                 dir,
                 "bookmark",
@@ -444,8 +492,8 @@ pub fn run_step(
                 &request.bookmarks,
                 request.bookmarks_mode,
                 progress,
-                0.5,
-                0.25,
+                0.6,
+                0.2,
             )?;
             notes.extend(warnings);
             manifest.bookmarks = bookmarks;
@@ -514,7 +562,9 @@ pub fn run_step(
                             &mut driver_log,
                             progress,
                         ) {
-                            Ok(()) => notes.push("Offline drivers prepared for this PC.".to_string()),
+                            Ok(()) => {
+                                notes.push("Offline drivers prepared for this PC.".to_string())
+                            }
                             Err(error) => {
                                 notes.push(format!("Offline driver download failed: {error:#}"));
                             }
@@ -540,6 +590,7 @@ pub fn run_step(
     }
     manifest.version = MANIFEST_VERSION;
     manifest.use_choco = request.use_choco;
+    manifest.machine = machine;
     fs::write(
         dir.join("manifest.json"),
         serde_json::to_string_pretty(&manifest)?,
@@ -584,7 +635,9 @@ fn write_oosu_launcher(dir: &Path) -> Result<Option<String>> {
     );
     fs::write(scripts.join("90-ooshutup10.bat"), line)
         .context("write the O&O ShutUp10 launcher")?;
-    Ok(Some("Added an unattended O&O ShutUp10 launcher.".to_string()))
+    Ok(Some(
+        "Added an unattended O&O ShutUp10 launcher.".to_string(),
+    ))
 }
 
 const OOSU_URL: &str = "https://dl5.oo-software.com/files/ooshutup10/OOSU10.exe";
@@ -616,11 +669,7 @@ const PRIVACY_ALL_REVERT: &[u8] = include_bytes!("../assets/privacy/all-revert.b
 const WIN11DEBLOAT_URL: &str =
     "https://raw.githubusercontent.com/Raphire/Win11Debloat/master/Win11Debloat.ps1";
 
-pub fn write_privacy_script(
-    dir: &Path,
-    flavor: PrivacyFlavor,
-    revert: bool,
-) -> Result<bool> {
+pub fn write_privacy_script(dir: &Path, flavor: PrivacyFlavor, revert: bool) -> Result<bool> {
     let Some(bytes) = privacy_script(flavor, revert) else {
         return Ok(false);
     };
@@ -677,12 +726,10 @@ fn write_debloat(
                     fs::write(scripts.join("05-win11debloat.bat"), launcher)
                         .context("write Win11Debloat launcher")?;
                     Ok(vec![
-                        "Downloaded Win11Debloat and added a silent launcher.".to_string(),
+                        "Downloaded Win11Debloat and added a silent launcher.".to_string()
                     ])
                 }
-                Err(error) => Ok(vec![format!(
-                    "Win11Debloat download failed: {error:#}"
-                )]),
+                Err(error) => Ok(vec![format!("Win11Debloat download failed: {error:#}")]),
             }
         }
     }
@@ -830,9 +877,8 @@ fn stage_offline_drivers(dir: &Path, progress: &dyn Fn(f32, &str)) -> Vec<String
     progress(0.61, "Copying local drivers for offline use");
     match util::copy_tree_mode(&source, &dir.join("drivers"), Some(dir), CopyMode::Update) {
         Ok(outcome) => {
-            let mut notes = vec![
-                "Copied the local driver cache for offline use (this PC only).".to_string(),
-            ];
+            let mut notes =
+                vec!["Copied the local driver cache for offline use (this PC only).".to_string()];
             if outcome.partial {
                 notes.push("Offline drivers: some files were in use and skipped.".to_string());
             }
@@ -977,7 +1023,12 @@ fn copy_file_into(source: &Path, dir: &Path) -> Result<()> {
 fn download_oosu(progress: &dyn Fn(f32, &str)) -> Option<PathBuf> {
     let cache = util::env_path("LOCALAPPDATA").map(|path| path.join("carryover").join("cache"))?;
     let exe = cache.join("OOSU10.exe");
-    if exe.is_file() && exe.metadata().map(|meta| meta.len() > 1_000_000).unwrap_or(false) {
+    if exe.is_file()
+        && exe
+            .metadata()
+            .map(|meta| meta.len() > 1_000_000)
+            .unwrap_or(false)
+    {
         return Some(exe);
     }
     fs::create_dir_all(&cache).ok()?;
@@ -1094,26 +1145,17 @@ fn copy_custom_scripts(dir: &Path, scripts: &[PathBuf]) -> Result<Vec<String>> {
         if same_file(source, &destination) {
             continue;
         }
-        fs::copy(source, &destination)
-            .with_context(|| format!("copy {}", source.display()))?;
+        fs::copy(source, &destination).with_context(|| format!("copy {}", source.display()))?;
         copied += 1;
     }
     Ok(vec![format!("Copied {copied} custom script(s).")])
 }
 
-fn system_launch_exes(
-    system: &SystemChoice,
-    selection: Option<&SystemSelection>,
-) -> Vec<PathBuf> {
+fn system_launch_exes(system: &SystemChoice, selection: Option<&SystemSelection>) -> Vec<PathBuf> {
     let mut commands: Vec<String> = Vec::new();
     if system.startup {
         if let Some(startup) = selection.and_then(|value| value.startup.as_ref()) {
-            commands.extend(
-                startup
-                    .entries
-                    .iter()
-                    .map(|entry| entry.command.clone()),
-            );
+            commands.extend(startup.entries.iter().map(|entry| entry.command.clone()));
         }
     }
     if system.scheduled_tasks {
@@ -1188,7 +1230,10 @@ fn add_launch_apps(apps: &mut Vec<AppEntry>, exes: &[PathBuf]) {
 }
 
 fn is_system_launch_exe(exe: &Path) -> bool {
-    let lower = exe.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    let lower = exe
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
     if lower.contains(r"\windows\") {
         return true;
     }
@@ -1491,7 +1536,10 @@ pub fn discover_tasks() -> Vec<TaskEntry> {
         }
         let trimmed = full.trim_start_matches('\\');
         let (path, name) = match trimmed.rfind('\\') {
-            Some(pos) => (format!("\\{}\\", &trimmed[..pos]), trimmed[pos + 1..].to_string()),
+            Some(pos) => (
+                format!("\\{}\\", &trimmed[..pos]),
+                trimmed[pos + 1..].to_string(),
+            ),
             None => ("\\".to_string(), trimmed.to_string()),
         };
         if name.is_empty() {
@@ -1515,12 +1563,8 @@ fn save_taskbar(dir: &Path) -> Result<Vec<String>> {
         .map(|base| base.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"))
         .filter(|path| path.is_dir())
     {
-        let outcome = util::copy_tree_mode(
-            &source,
-            &target.join("pins"),
-            Some(dir),
-            CopyMode::Update,
-        )?;
+        let outcome =
+            util::copy_tree_mode(&source, &target.join("pins"), Some(dir), CopyMode::Update)?;
         if outcome.partial {
             notes.push("Taskbar pins: some files were in use.".to_string());
         }
@@ -1566,15 +1610,8 @@ fn save_file_category(
         return Ok((existing.cloned().unwrap_or_default(), Vec::new()));
     };
     if let Some(stored) = existing {
-        let mut notes = refresh_stored_files(
-            dir,
-            stored,
-            choices,
-            mode,
-            progress,
-            base,
-            span / 2.0,
-        )?;
+        let mut notes =
+            refresh_stored_files(dir, stored, choices, mode, progress, base, span / 2.0)?;
         let (mut files, mut warnings) = append_new_files(
             dir,
             stored.clone(),
@@ -1589,6 +1626,119 @@ fn save_file_category(
         Ok((files, notes))
     } else {
         store_choices(dir, kind, choices, mode, progress, base, span)
+    }
+}
+
+fn same_machine(existing: Option<&Manifest>, machine: &str) -> bool {
+    let Some(manifest) = existing else {
+        return true;
+    };
+    if manifest.machine.trim().is_empty() || manifest.machine.eq_ignore_ascii_case(machine) {
+        return true;
+    }
+    manifest.screenshots.iter().any(|saved| {
+        saved
+            .machine
+            .as_deref()
+            .is_some_and(|saved_machine| saved_machine.eq_ignore_ascii_case(machine))
+    })
+}
+
+/// Saves screenshot folders. A repeat save from the same PC updates its own folders in place;
+/// a save from another PC gets a dated folder so the two batches never overwrite each other.
+#[expect(clippy::too_many_arguments)]
+fn save_screenshots(
+    dir: &Path,
+    existing: Option<&Vec<SavedPath>>,
+    choices: &[FileChoice],
+    plan: util::CopyPlan,
+    machine: &str,
+    same_system: bool,
+    progress: &dyn Fn(f32, &str),
+    base: f32,
+    span: f32,
+) -> Result<(Vec<SavedPath>, Vec<String>)> {
+    let Some(mode) = plan.mode() else {
+        return Ok((existing.cloned().unwrap_or_default(), Vec::new()));
+    };
+    let mut stored = existing.cloned().unwrap_or_default();
+    let mut notes = Vec::new();
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let checked: Vec<&FileChoice> = choices.iter().filter(|choice| choice.checked).collect();
+    let total = checked.len().max(1);
+    for (done, choice) in checked.iter().enumerate() {
+        if !choice.source.is_dir() {
+            notes.push(format!(
+                "{}: screenshot folder is missing; skipped.",
+                choice.label
+            ));
+            continue;
+        }
+        let index = stored
+            .iter()
+            .position(|saved| {
+                saved.resolve() == choice.source
+                    && saved
+                        .machine
+                        .as_deref()
+                        .is_some_and(|saved_machine| saved_machine.eq_ignore_ascii_case(machine))
+            })
+            .or_else(|| {
+                if same_system {
+                    stored
+                        .iter()
+                        .position(|saved| saved.resolve() == choice.source)
+                } else {
+                    None
+                }
+            });
+        let rel = match index {
+            Some(index) => stored[index].rel_in_snapshot.clone(),
+            None if same_system => {
+                unique_rel(&stored, format!("screenshots/{}", slugify(&choice.label)))
+            }
+            None => unique_rel(
+                &stored,
+                format!("screenshots/{}/{today}", slugify(&choice.label)),
+            ),
+        };
+        let frac = base + span * (done as f32 / total as f32);
+        progress(
+            frac,
+            &format!(
+                "Saving screenshots {done}/{total}: {} ({})",
+                choice.label,
+                format_bytes(choice.bytes)
+            ),
+        );
+        let outcome = copy_tree_mode(&choice.source, &dir.join(&rel), Some(dir), mode)?;
+        notes.extend(partial_notes(&choice.label, &outcome));
+        match index {
+            Some(index) => stored[index].restore = Some(choice.restore),
+            None => {
+                let mut saved = make_saved(&choice.label, &choice.source, rel, choice.restore);
+                saved.machine = Some(machine.to_string());
+                stored.push(saved);
+            }
+        }
+    }
+    Ok((stored, notes))
+}
+
+fn unique_rel(stored: &[SavedPath], base: String) -> String {
+    if !stored.iter().any(|saved| saved.rel_in_snapshot == base) {
+        return base;
+    }
+    let mut counter = 2;
+    loop {
+        let candidate = format!("{base}-{counter}");
+        if !stored
+            .iter()
+            .any(|saved| saved.rel_in_snapshot == candidate)
+        {
+            return candidate;
+        }
+        counter += 1;
     }
 }
 
@@ -1676,10 +1826,7 @@ fn append_new_files(
     let pending = choices
         .iter()
         .filter(|choice| {
-            choice.checked
-                && !stored
-                    .iter()
-                    .any(|saved| saved.resolve() == choice.source)
+            choice.checked && !stored.iter().any(|saved| saved.resolve() == choice.source)
         })
         .count();
     let total = pending.max(1);
@@ -1740,7 +1887,11 @@ fn store_choices(
 ) -> Result<(Vec<SavedPath>, Vec<String>)> {
     let mut stored = Vec::new();
     let mut notes = Vec::new();
-    let pending = choices.iter().filter(|choice| choice.checked).count().max(1);
+    let pending = choices
+        .iter()
+        .filter(|choice| choice.checked)
+        .count()
+        .max(1);
     let mut done = 0usize;
     for (index, choice) in choices
         .iter()
@@ -1856,10 +2007,7 @@ fn store_app_files(
         if app.source != AppSource::Exe || !app.checked {
             continue;
         }
-        let saved_existing = app
-            .app_files
-            .as_ref()
-            .and_then(|files| files.saved.clone());
+        let saved_existing = app.app_files.as_ref().and_then(|files| files.saved.clone());
         let Some((source, is_dir)) = resolve_app_source(app) else {
             if saved_existing.is_some() {
                 notes.push(format!(
@@ -1899,7 +2047,9 @@ fn store_app_files(
             .with_context(|| format!("copy {}", source.display()))?;
         util::remove_cache_dirs(&target);
         notes.extend(partial_notes(&app.name, &outcome));
-        let installer = is_dir.then(|| find_installer(dir, &rel_in_snapshot)).flatten();
+        let installer = is_dir
+            .then(|| find_installer(dir, &rel_in_snapshot))
+            .flatten();
         let exe_path =
             app_exe_path(app).or_else(|| (!is_dir).then(|| source.to_string_lossy().into_owned()));
         let bytes = util::dir_size(&target);
@@ -1913,7 +2063,11 @@ fn store_app_files(
             bytes,
         });
         let what = if is_dir { "folder" } else { "exe" };
-        notes.push(format!("{}: saved {what} ({}).", app.name, format_bytes(bytes)));
+        notes.push(format!(
+            "{}: saved {what} ({}).",
+            app.name,
+            format_bytes(bytes)
+        ));
     }
     Ok(notes)
 }
@@ -1965,7 +2119,11 @@ fn resolve_app_source(app: &mut AppEntry) -> Option<(PathBuf, bool)> {
 }
 
 fn app_exe_path(app: &AppEntry) -> Option<String> {
-    if let Some(exe) = app.app_files.as_ref().and_then(|files| files.exe_path.clone()) {
+    if let Some(exe) = app
+        .app_files
+        .as_ref()
+        .and_then(|files| files.exe_path.clone())
+    {
         return Some(exe);
     }
     app.icon
@@ -1977,7 +2135,10 @@ fn app_exe_path(app: &AppEntry) -> Option<String> {
 fn find_installer(snapshot: &Path, rel_dir: &str) -> Option<String> {
     let root = snapshot.join(rel_dir);
     let mut candidates = Vec::new();
-    for entry in walkdir::WalkDir::new(&root).max_depth(2).follow_links(false) {
+    for entry in walkdir::WalkDir::new(&root)
+        .max_depth(2)
+        .follow_links(false)
+    {
         let Ok(entry) = entry else {
             continue;
         };
@@ -2096,10 +2257,7 @@ fn save_cursor_scheme(dir: &Path) -> Result<Vec<String>> {
         let rel = format!("files/cursor-{index}.{extension}");
         match fs::copy(source, base.join(&rel)) {
             Ok(_) => files.push((path.clone(), rel)),
-            Err(error) => notes.push(format!(
-                "Cursor file {} skipped: {error}",
-                source.display()
-            )),
+            Err(error) => notes.push(format!("Cursor file {} skipped: {error}", source.display())),
         }
     }
     let scheme = CursorScheme {
@@ -2146,6 +2304,7 @@ fn make_saved(label: &str, restore_to: &Path, rel: String, restore: bool) -> Sav
         absolute,
         rel_in_snapshot: rel,
         restore: Some(restore),
+        machine: None,
     }
 }
 
@@ -2207,8 +2366,7 @@ mod tests {
 
     #[test]
     fn append_records_a_new_folder_and_skips_a_duplicate() {
-        let root =
-            std::env::temp_dir().join(format!("carryover-folders-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("carryover-folders-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let snapshot = root.join("snapshot");
         let folder = root.join("notes");
@@ -2255,8 +2413,7 @@ mod tests {
 
     #[test]
     fn resave_updates_a_stored_folder_and_keeps_files_already_there() {
-        let root =
-            std::env::temp_dir().join(format!("carryover-update-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("carryover-update-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let snapshot = root.join("snapshot");
         let folder = root.join("notes");
@@ -2302,10 +2459,7 @@ mod tests {
 
     #[test]
     fn synchronize_removes_a_file_that_left_the_original_folder() {
-        let root = std::env::temp_dir().join(format!(
-            "carryover-sync-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("carryover-sync-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let snapshot = root.join("snapshot");
         let folder = root.join("notes");
@@ -2349,8 +2503,7 @@ mod tests {
 
     #[test]
     fn stores_an_exe_app_folder_and_finds_its_installer() {
-        let root =
-            std::env::temp_dir().join(format!("carryover-app-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("carryover-app-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let snapshot = root.join("snapshot");
         let install = root.join("App");
@@ -2391,8 +2544,7 @@ mod tests {
             .as_deref()
             .is_some_and(|path| path.ends_with("setup.exe")));
         let first_rel = saved.rel_in_snapshot.clone();
-        store_app_files(&snapshot, &mut apps, CopyMode::Update, &|_, _| {})
-            .expect("store again");
+        store_app_files(&snapshot, &mut apps, CopyMode::Update, &|_, _| {}).expect("store again");
         let again = apps[0]
             .app_files
             .as_ref()
@@ -2403,6 +2555,125 @@ mod tests {
             .join(&again.rel_in_snapshot)
             .join("app.exe")
             .is_file());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn screenshot_choice(source: &Path) -> FileChoice {
+        FileChoice {
+            label: "Steam screenshots - Game (1)".to_string(),
+            source: source.to_path_buf(),
+            restore_to: None,
+            bytes: 2,
+            checked: true,
+            restore: true,
+            app: None,
+        }
+    }
+
+    #[test]
+    fn a_new_pc_stores_screenshots_in_a_dated_folder() {
+        let root = std::env::temp_dir().join(format!("carryover-shots-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let snapshot = root.join("snapshot");
+        let source = root.join("screenshots");
+        fs::create_dir_all(&source).expect("source");
+        fs::write(source.join("a.jpg"), b"hi").expect("shot");
+        let choice = screenshot_choice(&source);
+        let (first, _) = save_screenshots(
+            &snapshot,
+            None,
+            std::slice::from_ref(&choice),
+            util::CopyPlan::Update,
+            "PC-A",
+            true,
+            &|_, _| {},
+            0.0,
+            1.0,
+        )
+        .expect("first save");
+        assert_eq!(first.len(), 1);
+        assert!(!first[0].rel_in_snapshot.contains("20"));
+        let (second, _) = save_screenshots(
+            &snapshot,
+            Some(&first),
+            std::slice::from_ref(&choice),
+            util::CopyPlan::Update,
+            "PC-B",
+            false,
+            &|_, _| {},
+            0.0,
+            1.0,
+        )
+        .expect("second save");
+        assert_eq!(second.len(), 2);
+        assert_eq!(second[0].rel_in_snapshot, first[0].rel_in_snapshot);
+        assert_eq!(second[1].machine.as_deref(), Some("PC-B"));
+        assert!(second[1]
+            .rel_in_snapshot
+            .starts_with("screenshots/steam-screenshots-game-1/"));
+        assert!(snapshot
+            .join(&second[1].rel_in_snapshot)
+            .join("a.jpg")
+            .is_file());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_known_screenshot_pc_keeps_updating_its_own_folders() {
+        let mut manifest = empty_manifest();
+        manifest.machine = "PC-B".to_string();
+        let mut saved = make_saved(
+            "Shots",
+            Path::new(r"C:\Shots"),
+            "screenshots/shots".to_string(),
+            true,
+        );
+        saved.machine = Some("PC-A".to_string());
+        manifest.screenshots.push(saved);
+        assert!(same_machine(Some(&manifest), "PC-A"));
+        assert!(!same_machine(Some(&manifest), "PC-C"));
+    }
+
+    #[test]
+    fn the_same_pc_updates_its_dated_folder_in_place() {        let root =
+            std::env::temp_dir().join(format!("carryover-shots-dated-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let snapshot = root.join("snapshot");
+        let source = root.join("screenshots");
+        fs::create_dir_all(&source).expect("source");
+        fs::write(source.join("a.jpg"), b"hi").expect("shot");
+        let choice = screenshot_choice(&source);
+        let (first, _) = save_screenshots(
+            &snapshot,
+            None,
+            std::slice::from_ref(&choice),
+            util::CopyPlan::Update,
+            "PC-A",
+            false,
+            &|_, _| {},
+            0.0,
+            1.0,
+        )
+        .expect("first save");
+        fs::write(source.join("b.jpg"), b"new").expect("shot");
+        let copy = snapshot.join(&first[0].rel_in_snapshot);
+        fs::write(copy.join("stale.jpg"), b"drop").expect("stale");
+        let (second, _) = save_screenshots(
+            &snapshot,
+            Some(&first),
+            std::slice::from_ref(&choice),
+            util::CopyPlan::Synchronize,
+            "PC-A",
+            true,
+            &|_, _| {},
+            0.0,
+            1.0,
+        )
+        .expect("second save");
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].rel_in_snapshot, first[0].rel_in_snapshot);
+        assert!(copy.join("b.jpg").is_file());
+        assert!(!copy.join("stale.jpg").exists());
         let _ = fs::remove_dir_all(&root);
     }
 }

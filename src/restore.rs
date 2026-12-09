@@ -66,7 +66,8 @@ pub fn restore(snapshot: &Path, folders_chosen: bool) -> Result<()> {
         install_extensions(&manifest, log)
     });
     step(&mut log, "files", |log| {
-        restore_paths(&snapshot, &manifest.files, log)
+        restore_paths(&snapshot, &manifest.files, log)?;
+        restore_paths(&snapshot, &manifest.screenshots, log)
     });
     step(&mut log, "bookmarks", |log| {
         restore_paths(&snapshot, &manifest.bookmarks, log)
@@ -106,7 +107,10 @@ pub fn restore_step(snapshot: &Path, step: &str) -> Result<()> {
     let mut reboot = Vec::new();
     match step {
         "apps" => restore_app_files(&snapshot, &manifest.apps, manifest.shortcuts, &mut log)?,
-        "files" => restore_paths(&snapshot, &manifest.files, &mut log)?,
+        "files" => {
+            restore_paths(&snapshot, &manifest.files, &mut log)?;
+            restore_paths(&snapshot, &manifest.screenshots, &mut log)?;
+        }
         "bookmarks" => restore_paths(&snapshot, &manifest.bookmarks, &mut log)?,
         "profiles" => restore_paths(&snapshot, &manifest.browser_profiles, &mut log)?,
         "extensions" => install_extensions(&manifest, &mut log)?,

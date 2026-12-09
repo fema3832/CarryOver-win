@@ -8,6 +8,8 @@ The window scans the live PC. Programs come from winget, Chocolatey, and the uni
 
 For an uninstall entry that is not a package manager, Save queries the Chocolatey community repo. A clear id or title match becomes a `choco` row. Anything ambiguous stays `exe`.
 
+The Programs tab can also add a package by hand: pick Chocolatey or winget, search the source, then Add a result or check an exact id. The add is refused when the source does not know the id.
+
 Exe apps save their install folder (or the exe alone) into `apps/`, with the installer detected for restore and an optional Start Menu shortcut.
 
 Config discovery:
@@ -15,6 +17,7 @@ Config discovery:
 - Hand-picked groups: Clink, PowerShell profiles, Oh My Posh theme, ShareX, FileZilla, Ferdium, SSH keys, git config and gitignore, plus Windows Terminal / Terminal Preview `LocalState`, unpackaged settings, and the active mouse cursor scheme (registry + `.cur`/`.ani` files).
 - AI/dev groups: explicit entries for OpenCode (config, data, sessions, state), `.agents/skills`, Claude/Codex/Gemini, Cline/Continue/Cursor/Twinny/caveman/aislop/OpenChamber, plus a generic scan of home, `.config`, `.local/share` and `.local/state` for agent-like folders (Claude Code, Hermes, Qwen, Copilot, Windsurf, Kiro, Trae, Junie, etc.). Model caches (`.ollama`, `.lmstudio`) are skipped.
 - Generic app configs: folders under AppData/LocalAppData/ProgramData matched to installed apps.
+- Screenshots: Steam `userdata/<account>/760/remote/<appid>/screenshots` (game name from `appmanifest_*.acf`, other libraries from `libraryfolders.vdf`), Minecraft Java/Bedrock, Roblox, Xbox Game Bar, NVIDIA, Medal, plus screenshot/capture folders under Documents (3 levels), Pictures, and Videos.
 - Cache-only folders are excluded from discovery, copy, sizes, and old snapshots. Known examples: `Cache`, `Code Cache`, `GPUCache`, `ShaderCache`, `htmlcache`, `logs`, `Crashpad`, `Service Worker`, `workspaceStorage`, `History`, `node_modules`.
 
 Copy modes (per category: apps, configs/folders, bookmarks, profiles):

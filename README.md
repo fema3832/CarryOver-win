@@ -66,6 +66,7 @@ What it can save and restore:
 - **App configs**: discovered under `AppData`/`LocalAppData`/`ProgramData`, grouped per app with a single checkbox. Cache-only folders are skipped.
 - **AI/dev configs**: OpenCode (including sessions), `.agents/skills`, Claude, Codex, Gemini, Cline, Continue, Cursor, Twinny, aislop, Hermes, and other agent folders discovered automatically. Model caches (`.ollama`, `.lmstudio`) stay out.
 - **Files and settings**: wallpaper, accent color, taskbar alignment, Explorer settings, Windows Terminal settings, mouse cursor scheme, startup apps, scheduled tasks, taskbar pins.
+- **Screenshots**: Steam per-game screenshots, Minecraft (Java/Bedrock), Roblox, Xbox Game Bar/NVIDIA/Medal captures, and screenshot folders found under Documents, Pictures, and Videos.
 - **Extensions and browser data**: VS Code/VSCodium/Cursor extensions, bookmark files, extension lists, full browser profiles.
 - **Privacy and debloat**: embedded privacy.sexy Standard/Strict/All scripts, curated debloat, or Win11Debloat.
 - **Drivers**: online (clean NVIDIA, Lenovo SCCM, Dell/HP tools, SDIO) or offline packs saved with this PC.
@@ -73,6 +74,7 @@ What it can save and restore:
 Quality-of-life:
 
 - Undo/redo with buttons and `Ctrl+Z` / `Ctrl+Y`.
+- Add a package by hand: search Chocolatey or winget, check that the id exists, then include it in the snapshot.
 - Per-step Save and Restore (`--step`) for debugging.
 - Colored, timestamped log with per-folder copy time and size estimates.
 - Snapshot cleanup: removed apps and cache folders are pruned.

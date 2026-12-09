@@ -3,9 +3,11 @@ mod drivers;
 mod groups;
 mod icons;
 mod model;
+mod pkg_search;
 mod restore;
 mod save;
 mod scan;
+mod screenshots;
 mod ui;
 mod util;
 

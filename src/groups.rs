@@ -104,6 +104,7 @@ pub fn discover() -> ScanResult {
     ScanResult {
         apps: Vec::new(),
         files,
+        screenshots: Vec::new(),
         extensions,
         look: read_look(),
         bookmarks,
@@ -282,7 +283,7 @@ fn push_file_group(files: &mut Vec<FileChoice>, label: &str, path: Option<PathBu
     files.push(choice(label, path));
 }
 
-fn choice(label: impl AsRef<str>, path: PathBuf) -> FileChoice {
+pub(crate) fn choice(label: impl AsRef<str>, path: PathBuf) -> FileChoice {
     FileChoice {
         bytes: dir_size(&path),
         label: label.as_ref().to_string(),
@@ -629,6 +630,7 @@ pub fn read_look() -> LookSettings {
             absolute: path.to_string_lossy().to_string(),
             rel_in_snapshot: "files/wallpaper".to_string(),
             restore: None,
+            machine: None,
         }),
         accent: dwm
             .as_ref()

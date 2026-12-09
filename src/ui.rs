@@ -16,6 +16,7 @@ use crate::model::{
     LookSettings, PrivacyFlavor, ScanResult, StartupEntry, SystemChoice, TaskEntry, TweakSelection,
     APP_SAVE_LIMIT,
 };
+use crate::pkg_search::{self, PackageHit};
 use crate::save::{
     self, LoadedSnapshot, SaveOutcome, SaveRequest, StartupFileRef, StartupSelection,
     SystemSelection,
@@ -30,6 +31,11 @@ enum Msg {
     Step(Result<Vec<String>>),
     Progress(f32, String),
     Tasks(Vec<TaskEntry>),
+}
+
+enum PackageMsg {
+    Search(Result<Vec<PackageHit>>),
+    Verify(Result<Option<PackageHit>>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,6 +65,7 @@ struct TasksConfig {
 #[derive(Clone)]
 struct UiState {
     apps: Vec<AppEntry>,
+    screenshots: Vec<FileChoice>,
     files: Vec<FileChoice>,
     standard_folders: Vec<FileChoice>,
     extensions: Vec<ExtensionChoice>,
@@ -79,6 +86,7 @@ struct UiState {
     restore_files: bool,
     apps_mode: CopyPlan,
     files_mode: CopyPlan,
+    screenshots_mode: CopyPlan,
     bookmarks_mode: CopyPlan,
     profiles_mode: CopyPlan,
     use_choco: bool,
@@ -94,7 +102,10 @@ fn standard_folders() -> Vec<FileChoice> {
     let candidates = [
         ("Desktop", crate::util::desktop_dir()),
         ("Documents", crate::util::documents_dir()),
-        ("Downloads", home.as_ref().map(|path| path.join("Downloads"))),
+        (
+            "Downloads",
+            home.as_ref().map(|path| path.join("Downloads")),
+        ),
         ("Music", home.as_ref().map(|path| path.join("Music"))),
         ("Pictures", home.as_ref().map(|path| path.join("Pictures"))),
         ("Videos", home.as_ref().map(|path| path.join("Videos"))),
@@ -266,6 +277,13 @@ struct HelperApp {
     show_curated: bool,
     drivers: DriverMode,
     apps: Vec<AppEntry>,
+    add_source: AppSource,
+    add_query: String,
+    add_results: Vec<PackageHit>,
+    add_status: String,
+    add_searching: bool,
+    add_rx: Option<Receiver<PackageMsg>>,
+    screenshots: Vec<FileChoice>,
     files: Vec<FileChoice>,
     config_filter: String,
     expanded_configs: HashSet<String>,
@@ -289,6 +307,7 @@ struct HelperApp {
     show_log: bool,
     apps_mode: CopyPlan,
     files_mode: CopyPlan,
+    screenshots_mode: CopyPlan,
     bookmarks_mode: CopyPlan,
     profiles_mode: CopyPlan,
     use_choco: bool,
@@ -340,6 +359,13 @@ impl HelperApp {
             show_curated: false,
             drivers: DriverMode::default(),
             apps: Vec::new(),
+            add_source: AppSource::Choco,
+            add_query: String::new(),
+            add_results: Vec::new(),
+            add_status: String::new(),
+            add_searching: false,
+            add_rx: None,
+            screenshots: Vec::new(),
             files: Vec::new(),
             config_filter: String::new(),
             expanded_configs: HashSet::new(),
@@ -363,6 +389,7 @@ impl HelperApp {
             show_log: true,
             apps_mode: CopyPlan::Update,
             files_mode: CopyPlan::Update,
+            screenshots_mode: CopyPlan::Update,
             bookmarks_mode: CopyPlan::Update,
             profiles_mode: CopyPlan::Update,
             use_choco: true,
@@ -395,6 +422,8 @@ impl HelperApp {
                         let (apps, added) = scan::merge_apps(&previous, scan.apps);
                         self.apps = apps;
                         self.files = merge_choices(std::mem::take(&mut self.files), scan.files);
+                        self.screenshots =
+                            merge_choices(std::mem::take(&mut self.screenshots), scan.screenshots);
                         self.normalize_config_groups();
                         self.extensions =
                             merge_extensions(std::mem::take(&mut self.extensions), scan.extensions);
@@ -474,6 +503,200 @@ impl HelperApp {
         }
     }
 
+    fn poll_package_search(&mut self) {
+        let Some(rx) = self.add_rx.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(PackageMsg::Search(result)) => {
+                self.add_searching = false;
+                match result {
+                    Ok(hits) => {
+                        self.add_status = if hits.is_empty() {
+                            "No matching package.".to_string()
+                        } else {
+                            format!("{} matches. Click Add to include one.", hits.len())
+                        };
+                        self.add_results = hits;
+                    }
+                    Err(error) => {
+                        self.add_results.clear();
+                        self.add_status = format!("Search failed: {error:#}");
+                    }
+                }
+            }
+            Ok(PackageMsg::Verify(result)) => {
+                self.add_searching = false;
+                match result {
+                    Ok(Some(hit)) => self.add_package(hit),
+                    Ok(None) => {
+                        self.add_status =
+                            "That package id was not found. Check the spelling.".to_string();
+                    }
+                    Err(error) => self.add_status = format!("Check failed: {error:#}"),
+                }
+            }
+            Err(TryRecvError::Empty) => self.add_rx = Some(rx),
+            Err(TryRecvError::Disconnected) => self.add_searching = false,
+        }
+    }
+
+    fn start_package_search(&mut self) {
+        if self.add_searching {
+            return;
+        }
+        let query = self.add_query.trim().to_string();
+        if query.is_empty() {
+            self.add_status = "Type a package name or id first.".to_string();
+            return;
+        }
+        let source = self.add_source;
+        let (tx, rx) = mpsc::channel();
+        self.add_rx = Some(rx);
+        self.add_searching = true;
+        self.add_results.clear();
+        self.add_status = format!("Searching {}...", source.label());
+        thread::spawn(move || {
+            let _ = tx.send(PackageMsg::Search(pkg_search::search(source, &query)));
+        });
+    }
+
+    fn start_package_verify(&mut self) {
+        if self.add_searching {
+            return;
+        }
+        let id = self.add_query.trim().to_string();
+        if id.is_empty() {
+            self.add_status = "Type the exact package id first.".to_string();
+            return;
+        }
+        let source = self.add_source;
+        let (tx, rx) = mpsc::channel();
+        self.add_rx = Some(rx);
+        self.add_searching = true;
+        self.add_results.clear();
+        self.add_status = format!("Checking {} {}...", source.label(), id);
+        thread::spawn(move || {
+            let _ = tx.send(PackageMsg::Verify(pkg_search::verify(source, &id)));
+        });
+    }
+
+    fn add_package(&mut self, hit: PackageHit) {
+        if let Some(existing) = self
+            .apps
+            .iter_mut()
+            .find(|app| app.source == hit.source && app.id.eq_ignore_ascii_case(&hit.id))
+        {
+            existing.checked = true;
+            self.add_status = format!(
+                "{} {} is already in the list; it is checked now.",
+                hit.source.label(),
+                hit.id
+            );
+            return;
+        }
+        let note = if hit.source == AppSource::Choco && !self.use_choco {
+            "added by hand, but Chocolatey is off".to_string()
+        } else {
+            "added by hand".to_string()
+        };
+        self.add_status = format!("Added {} {}.", hit.source.label(), hit.id);
+        self.apps.push(AppEntry {
+            name: hit.name,
+            source: hit.source,
+            id: hit.id,
+            version: hit.version,
+            checked: true,
+            note: Some(note),
+            icon: None,
+            game: false,
+            app_files: None,
+            payload_bytes: 0,
+        });
+        self.apps.sort_by_key(|app| app.name.to_lowercase());
+    }
+
+    fn add_package_ui(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.strong("Add a package by hand");
+            let choco = ui.radio_value(&mut self.add_source, AppSource::Choco, "Chocolatey");
+            let winget = ui.radio_value(&mut self.add_source, AppSource::Winget, "winget");
+            if choco.changed() || winget.changed() {
+                self.add_results.clear();
+                self.add_status.clear();
+            }
+        });
+        let mut search = false;
+        let mut verify = false;
+        ui.horizontal(|ui| {
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.add_query)
+                    .hint_text("name or package id")
+                    .desired_width(320.0),
+            );
+            if ui
+                .add_enabled(!self.add_searching, egui::Button::new("Search"))
+                .clicked()
+            {
+                search = true;
+            }
+            if hint(
+                ui.add_enabled(!self.add_searching, egui::Button::new("Add exact id")),
+                "Checks that the package exists, then adds it to the list.",
+            )
+            .clicked()
+            {
+                verify = true;
+            }
+            if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                search = true;
+            }
+            if self.add_searching {
+                ui.spinner();
+            }
+        });
+        if self.add_source == AppSource::Choco && !self.use_choco {
+            ui.colored_label(
+                egui::Color32::from_rgb(230, 180, 90),
+                "Chocolatey is off for this snapshot. Turn on \"Use Chocolatey\", or this package is skipped on restore.",
+            );
+        }
+        if !self.add_status.is_empty() {
+            ui.label(&self.add_status);
+        }
+        let mut add: Option<PackageHit> = None;
+        if !self.add_results.is_empty() {
+            egui::ScrollArea::vertical()
+                .max_height(150.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for hit in &self.add_results {
+                        ui.horizontal(|ui| {
+                            if let Some(version) = &hit.version {
+                                ui.label(format!("{}  [{}]  {version}", hit.name, hit.id));
+                            } else {
+                                ui.label(format!("{}  [{}]", hit.name, hit.id));
+                            }
+                            if ui.small_button("Add").clicked() {
+                                add = Some(hit.clone());
+                            }
+                        });
+                    }
+                });
+        }
+        if search {
+            self.start_package_search();
+        }
+        if verify {
+            self.start_package_verify();
+        }
+        if let Some(hit) = add {
+            self.add_package(hit);
+        }
+        ui.separator();
+    }
+
     fn start_scan(&mut self) {
         if self.busy.is_some() {
             return;
@@ -519,10 +742,12 @@ impl HelperApp {
         let dir = self.snapshot_dir.trim().to_string();
         self.apps = loaded.apps;
         self.files = loaded.files;
+        self.screenshots = loaded.screenshots;
         self.standard_folders = standard_folders();
         self.restore_files = true;
         self.apps_mode = CopyPlan::Keep;
         self.files_mode = CopyPlan::Keep;
+        self.screenshots_mode = CopyPlan::Keep;
         self.bookmarks_mode = CopyPlan::Keep;
         self.profiles_mode = CopyPlan::Keep;
         let mut index = 0;
@@ -605,6 +830,7 @@ impl HelperApp {
     fn capture_state(&self) -> UiState {
         UiState {
             apps: self.apps.clone(),
+            screenshots: self.screenshots.clone(),
             files: self.files.clone(),
             standard_folders: self.standard_folders.clone(),
             extensions: self.extensions.clone(),
@@ -625,6 +851,7 @@ impl HelperApp {
             restore_files: self.restore_files,
             apps_mode: self.apps_mode,
             files_mode: self.files_mode,
+            screenshots_mode: self.screenshots_mode,
             bookmarks_mode: self.bookmarks_mode,
             profiles_mode: self.profiles_mode,
             use_choco: self.use_choco,
@@ -634,6 +861,7 @@ impl HelperApp {
 
     fn apply_state(&mut self, state: UiState) {
         self.apps = state.apps;
+        self.screenshots = state.screenshots;
         self.files = state.files;
         self.standard_folders = state.standard_folders;
         self.extensions = state.extensions;
@@ -654,6 +882,7 @@ impl HelperApp {
         self.restore_files = state.restore_files;
         self.apps_mode = state.apps_mode;
         self.files_mode = state.files_mode;
+        self.screenshots_mode = state.screenshots_mode;
         self.bookmarks_mode = state.bookmarks_mode;
         self.profiles_mode = state.profiles_mode;
         self.use_choco = state.use_choco;
@@ -667,6 +896,10 @@ impl HelperApp {
             app.checked.hash(&mut hasher);
         }
         for choice in &self.files {
+            choice.source.hash(&mut hasher);
+            choice.checked.hash(&mut hasher);
+        }
+        for choice in &self.screenshots {
             choice.source.hash(&mut hasher);
             choice.checked.hash(&mut hasher);
         }
@@ -704,6 +937,7 @@ impl HelperApp {
         self.restore_files.hash(&mut hasher);
         std::mem::discriminant(&self.apps_mode).hash(&mut hasher);
         std::mem::discriminant(&self.files_mode).hash(&mut hasher);
+        std::mem::discriminant(&self.screenshots_mode).hash(&mut hasher);
         std::mem::discriminant(&self.bookmarks_mode).hash(&mut hasher);
         std::mem::discriminant(&self.profiles_mode).hash(&mut hasher);
         self.use_choco.hash(&mut hasher);
@@ -798,7 +1032,12 @@ impl HelperApp {
                 bytes += app.payload_bytes;
             }
         }
-        for choice in self.files.iter().chain(self.standard_folders.iter()) {
+        for choice in self
+            .files
+            .iter()
+            .chain(self.standard_folders.iter())
+            .chain(self.screenshots.iter())
+        {
             if choice.checked {
                 bytes += choice.bytes;
             }
@@ -868,6 +1107,7 @@ impl HelperApp {
             system_selection,
             apps: self.apps.clone(),
             files: selected_files(&self.files, &self.standard_folders, self.restore_files),
+            screenshots: selected_files(&self.screenshots, &[], self.restore_files),
             extensions: self.extensions.clone(),
             look: self.look.clone(),
             look_checked: self.look_checked,
@@ -878,6 +1118,7 @@ impl HelperApp {
             system: self.system,
             apps_mode: self.apps_mode,
             files_mode: self.files_mode,
+            screenshots_mode: self.screenshots_mode,
             bookmarks_mode: self.bookmarks_mode,
             profiles_mode: self.profiles_mode,
             use_choco: self.use_choco,
@@ -926,7 +1167,11 @@ impl HelperApp {
                 .iter()
                 .filter(|choice| choice.checked)
                 .count();
-        let debug_bookmarks = self.bookmarks.iter().filter(|choice| choice.checked).count();
+        let debug_bookmarks = self
+            .bookmarks
+            .iter()
+            .filter(|choice| choice.checked)
+            .count();
         let debug_profiles = self.profiles.iter().filter(|choice| choice.checked).count();
         self.log.push_str(&format!(
             "[debug] {} programs, {} folders, {} bookmarks, {} profiles\n",
@@ -1193,7 +1438,10 @@ impl HelperApp {
             .show(ctx, |ui| {
                 ui.label("Pick the tweaks the curated debloat should apply.");
                 ui.add_space(6.0);
-                ui.checkbox(&mut self.tweaks.ai, "AI (Recall, Copilot, Start web search)");
+                ui.checkbox(
+                    &mut self.tweaks.ai,
+                    "AI (Recall, Copilot, Start web search)",
+                );
                 ui.checkbox(&mut self.tweaks.privacy, "Privacy and telemetry");
                 ui.checkbox(
                     &mut self.tweaks.system,
@@ -1283,7 +1531,8 @@ impl HelperApp {
                 );
                 match crate::util::run_ps(&script) {
                     Ok(captured) if captured.code == 0 => {
-                        self.log.push_str("Started the privacy revert (elevated).\n");
+                        self.log
+                            .push_str("Started the privacy revert (elevated).\n");
                     }
                     Ok(captured) => {
                         self.log.push_str(&format!(
@@ -1327,10 +1576,9 @@ impl HelperApp {
                         .file_name()
                         .map(|name| name.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    let checked = saved
-                        .files
-                        .iter()
-                        .any(|(folder, saved)| folder == &file.folder && saved.eq_ignore_ascii_case(&name));
+                    let checked = saved.files.iter().any(|(folder, saved)| {
+                        folder == &file.folder && saved.eq_ignore_ascii_case(&name)
+                    });
                     (file, checked)
                 })
                 .collect(),
@@ -1451,6 +1699,7 @@ impl HelperApp {
 impl eframe::App for HelperApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump(ctx);
+        self.poll_package_search();
         if !ctx.wants_keyboard_input() {
             let (undo, redo) = ctx.input(|input| {
                 let command = input.modifiers.command;
@@ -1654,9 +1903,7 @@ impl eframe::App for HelperApp {
                             } else {
                                 egui::Color32::from_rgb(180, 185, 195)
                             };
-                            ui.label(
-                                egui::RichText::new(line).monospace().color(color),
-                            );
+                            ui.label(egui::RichText::new(line).monospace().color(color));
                         }
                     });
                 });
@@ -1668,35 +1915,39 @@ impl eframe::App for HelperApp {
                     .inner_margin(egui::Margin::symmetric(10.0, 5.0)),
             )
             .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if let Some(text) = &self.busy {
-                    let value = self.progress.clamp(0.0, 1.0);
-                    let width = (ui.available_width() - 220.0).max(280.0);
-                    ui.add(
-                        egui::ProgressBar::new(value)
-                            .desired_width(width)
-                            .text(format!("{:.0}%  {text}", value * 100.0)),
-                    );
-                } else {
-                    let checked = self.apps.iter().filter(|app| app.checked).count();
-                    ui.label(format!(
-                        "{} programs ({} checked) - {} folder groups",
-                        self.apps.len(),
-                        checked,
-                        self.files.len()
-                    ));
-                    if self.saved_bytes_estimate() > 0 {
-                        ui.separator();
-                        ui.label(self.estimate_label());
+                ui.horizontal(|ui| {
+                    if let Some(text) = &self.busy {
+                        let value = self.progress.clamp(0.0, 1.0);
+                        let width = (ui.available_width() - 220.0).max(280.0);
+                        ui.add(
+                            egui::ProgressBar::new(value)
+                                .desired_width(width)
+                                .text(format!("{:.0}%  {text}", value * 100.0)),
+                        );
+                    } else {
+                        let checked = self.apps.iter().filter(|app| app.checked).count();
+                        ui.label(format!(
+                            "{} programs ({} checked) - {} folder groups",
+                            self.apps.len(),
+                            checked,
+                            self.files.len()
+                        ));
+                        if self.saved_bytes_estimate() > 0 {
+                            ui.separator();
+                            ui.label(self.estimate_label());
+                        }
                     }
-                }
-                ui.separator();
-                let toggle = if self.show_log { "Hide log" } else { "Show log" };
-                if ui.button(toggle).clicked() {
-                    self.show_log = !self.show_log;
-                }
+                    ui.separator();
+                    let toggle = if self.show_log {
+                        "Hide log"
+                    } else {
+                        "Show log"
+                    };
+                    if ui.button(toggle).clicked() {
+                        self.show_log = !self.show_log;
+                    }
+                });
             });
-        });
 
         egui::SidePanel::right("options")
             .resizable(true)
@@ -1789,6 +2040,12 @@ impl eframe::App for HelperApp {
                     ui.label(
                         egui::RichText::new(
                             "Not saved: cache-like folders (Cache, Code Cache, GPUCache, ShaderCache, htmlcache, logs, Crashpad, Service Worker, node_modules, ...). Only config/state files are kept.",
+                        )
+                        .small(),
+                    );
+                    ui.label(
+                        egui::RichText::new(
+                            "Screenshot folders are listed in their own section below. They stay off until you check them.",
                         )
                         .small(),
                     );
@@ -1934,6 +2191,33 @@ impl eframe::App for HelperApp {
                         for &index in indices.iter().rev() {
                             self.files.remove(index);
                         }
+                    }
+                    ui.separator();
+                    hint(
+                        ui.label("Screenshots and captures"),
+                        "Steam, Minecraft, Roblox, Xbox Game Bar, NVIDIA, Medal and common game screenshot folders. A save from another PC goes into a dated folder instead of overwriting the earlier screenshots.",
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label("Copy mode:");
+                        copy_plan_ui(ui, &mut self.screenshots_mode);
+                    });
+                    let mut remove_screenshot = None;
+                    for (index, choice) in self.screenshots.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            hint(
+                                ui.checkbox(
+                                    &mut choice.checked,
+                                    format!("{} ({})", choice.label, format_bytes(choice.bytes)),
+                                ),
+                                "Include this screenshot folder in the snapshot.",
+                            );
+                            if remove_button(ui) {
+                                remove_screenshot = Some(index);
+                            }
+                        });
+                    }
+                    if let Some(index) = remove_screenshot {
+                        self.screenshots.remove(index);
                     }
                     ui.separator();
                     hint(
@@ -2221,6 +2505,7 @@ impl eframe::App for HelperApp {
                 ui.label("App folders:");
                 copy_plan_ui(ui, &mut self.apps_mode);
             });
+            self.add_package_ui(ui);
             let filter = self.filter.clone();
             let hide_games = self.hide_games;
             let shown: Vec<usize> = self
@@ -2294,7 +2579,7 @@ impl eframe::App for HelperApp {
         self.revert_dialog(ctx);
         self.curated_dialog(ctx);
         self.track_undo();
-        if self.busy.is_some() || self.tasks_loading {
+        if self.busy.is_some() || self.tasks_loading || self.add_searching {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
     }

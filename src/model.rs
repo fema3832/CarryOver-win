@@ -100,6 +100,9 @@ pub struct SavedPath {
     /// `None` on older snapshots: personal folders stay off, everything else is included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<bool>,
+    /// Computer that produced this snapshot copy. Used to keep screenshots from different PCs apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 impl SavedPath {
@@ -220,6 +223,9 @@ pub struct Manifest {
     pub version: u32,
     pub apps: Vec<AppEntry>,
     pub files: Vec<SavedPath>,
+    /// Screenshot and capture folders. Missing on snapshots made before screenshots were saved.
+    #[serde(default)]
+    pub screenshots: Vec<SavedPath>,
     pub extensions: Vec<ExtensionSet>,
     pub look: Option<LookSettings>,
     pub bookmarks: Vec<SavedPath>,
@@ -248,6 +254,9 @@ pub struct Manifest {
     /// Use Chocolatey for matching and installing packages.
     #[serde(default = "default_true")]
     pub use_choco: bool,
+    /// Computer name that last wrote the snapshot; decides whether screenshots get a dated folder.
+    #[serde(default)]
+    pub machine: String,
 }
 
 fn default_true() -> bool {
@@ -296,6 +305,7 @@ pub struct ExtensionChoice {
 pub struct ScanResult {
     pub apps: Vec<AppEntry>,
     pub files: Vec<FileChoice>,
+    pub screenshots: Vec<FileChoice>,
     pub extensions: Vec<ExtensionChoice>,
     pub look: LookSettings,
     pub bookmarks: Vec<FileChoice>,
@@ -323,6 +333,15 @@ pub fn env_path(var: &str) -> Option<PathBuf> {
     std::env::var_os(var)
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty())
+}
+
+/// Name reported by Windows for this PC. Used to separate screenshot batches.
+pub fn computer_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 fn strip_prefix_ascii_case(path: &Path, root: &Path) -> Option<String> {
@@ -372,6 +391,16 @@ mod tests {
     }
 
     #[test]
+    fn older_manifest_without_screenshot_fields_still_loads() {
+        let manifest: Manifest = serde_json::from_str(
+            r#"{"version":1,"apps":[],"files":[],"extensions":[],"look":null,"bookmarks":[],"browser_profiles":[],"extension_notes":[]}"#,
+        )
+        .expect("manifest");
+        assert!(manifest.screenshots.is_empty());
+        assert!(manifest.machine.is_empty());
+    }
+
+    #[test]
     fn user_path_resolves_for_the_current_account() {
         let saved = SavedPath {
             label: "FileZilla".to_string(),
@@ -380,6 +409,7 @@ mod tests {
             absolute: r"C:\Users\SomeoneElse\AppData\Roaming\FileZilla".to_string(),
             rel_in_snapshot: "files/filezilla".to_string(),
             restore: None,
+            machine: None,
         };
         let resolved = saved.resolve();
         let appdata = env_path("APPDATA").expect("APPDATA");
