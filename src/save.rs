@@ -1613,6 +1613,9 @@ fn refresh_stored_files(
         .max(1);
     let mut done = 0usize;
     for saved in stored {
+        if saved.label == "OpenCode data" {
+            util::remove_named_dir(&dir.join(&saved.rel_in_snapshot), "bin");
+        }
         let Some(choice) = choices
             .iter()
             .find(|choice| choice.checked && saved.resolve() == choice.source)
@@ -1643,6 +1646,9 @@ fn refresh_stored_files(
             notes.push(partial_note(&choice.label));
         }
         util::remove_cache_dirs(&dir.join(&saved.rel_in_snapshot));
+        if saved.label == "OpenCode data" {
+            util::remove_named_dir(&dir.join(&saved.rel_in_snapshot), "bin");
+        }
         progress(
             frac,
             &format!(
@@ -1811,7 +1817,12 @@ fn store_one(
             partial_notes(label, &outcome),
         ));
     } else {
-        copy_tree_mode(source, &snapshot_root, Some(dir), mode)?
+        let outcome = copy_tree_mode(source, &snapshot_root, Some(dir), mode)?;
+        util::remove_cache_dirs(&snapshot_root);
+        if label == "OpenCode data" {
+            util::remove_named_dir(&snapshot_root, "bin");
+        }
+        outcome
     };
     Ok((
         make_saved(label, restore_to, rel_dir, restore),

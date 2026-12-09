@@ -103,6 +103,13 @@ pub fn remove_cache_dirs(root: &Path) {
     }
 }
 
+pub fn remove_named_dir(root: &Path, name: &str) {
+    let target = root.join(name);
+    if target.is_dir() {
+        let _ = fs::remove_dir_all(&target);
+    }
+}
+
 pub struct LogFile {
     file: File,
 }
